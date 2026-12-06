@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --text: #1d1d1f; --sub: rgba(0,0,0,.55); --faint: rgba(0,0,0,.08);
+    --card: rgba(255,255,255,.62); --card-edge: rgba(255,255,255,.9);
+    --accent: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff375f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --text: #f5f5f7; --sub: rgba(255,255,255,.6); --faint: rgba(255,255,255,.1);
+            --card: rgba(255,255,255,.07); --card-edge: rgba(255,255,255,.14); }
+  }
+  * { box-sizing: border-box; -webkit-user-select: none; cursor: default; }
+  html, body { margin: 0; height: 100%; background: transparent; color: var(--text);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; overflow: hidden; }
+  .stage { position: absolute; inset: 0; padding: 46px 56px 84px; }
+  .page { position: absolute; inset: 46px 56px 84px; display: flex; flex-direction: column;
+    align-items: center; text-align: center; opacity: 0; transform: translateX(24px);
+    transition: opacity .35s ease, transform .45s cubic-bezier(.2,.8,.2,1); pointer-events: none; }
+  .page.on { opacity: 1; transform: none; pointer-events: auto; }
+  .page.off { transform: translateX(-24px); }
+  h1 { font: 700 30px/1.15 -apple-system, "SF Pro Display"; letter-spacing: -.02em; margin: 10px 0 6px; }
+  h2 { font: 700 24px/1.2 -apple-system, "SF Pro Display"; letter-spacing: -.015em; margin: 4px 0 6px; }
+  p.lead { font-size: 14.5px; color: var(--sub); max-width: 520px; margin: 0 auto 22px; }
+  .hero { width: 96px; height: 96px; filter: drop-shadow(0 10px 24px rgba(10,132,255,.35)); }
+  .icon { width: 44px; height: 44px; filter: drop-shadow(0 4px 10px rgba(0,0,0,.18)); }
+
+  /* soft "pillow" cards */
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; width: 100%; }
+  .card { background: var(--card); border-radius: 18px; padding: 18px 16px 16px; text-align: left;
+    border: .5px solid var(--card-edge);
+    box-shadow: 0 1px 0 rgba(255,255,255,.55) inset, 0 -1px 0 rgba(0,0,0,.04) inset,
+                0 10px 30px -12px rgba(0,0,0,.25), 0 2px 6px -2px rgba(0,0,0,.12); }
+  .card b { display: block; font-size: 13.5px; margin: 10px 0 3px; }
+  .card span { color: var(--sub); font-size: 12.5px; }
+
+  /* keycaps */
+  .keys { display: flex; gap: 10px; justify-content: center; align-items: center; margin: 6px 0 18px; }
+  .key { min-width: 62px; height: 58px; padding: 0 16px; border-radius: 13px; display: flex;
+    flex-direction: column; align-items: center; justify-content: center; font-weight: 600;
+    background: linear-gradient(#ffffff, #eceef2); color: #1d1d1f;
+    box-shadow: 0 1px 0 #fff inset, 0 -3px 0 rgba(0,0,0,.08) inset,
+                0 2px 0 #c7cad1, 0 8px 18px -6px rgba(0,0,0,.35); }
+  .key .g { font-size: 22px; line-height: 1; }
+  .key .l { font-size: 9.5px; font-weight: 500; opacity: .55; margin-top: 4px; letter-spacing: .03em; }
+  .key.wide { min-width: 120px; }
+  .key.press { animation: press 2.6s ease-in-out infinite; }
+  @keyframes press { 0%,30%,100% { transform: none; box-shadow: 0 1px 0 #fff inset, 0 -3px 0 rgba(0,0,0,.08) inset, 0 2px 0 #c7cad1, 0 8px 18px -6px rgba(0,0,0,.35); }
+                     38%,80% { transform: translateY(2px); box-shadow: 0 1px 0 #fff inset, 0 -1px 0 rgba(0,0,0,.08) inset, 0 0 0 #c7cad1, 0 3px 8px -4px rgba(0,0,0,.35); } }
+  .plus { font-size: 18px; color: var(--sub); }
+
+  /* speech bubble demo */
+  .bubble { display: inline-flex; align-items: center; gap: 10px; padding: 12px 18px 12px 14px;
+    border-radius: 999px; background: var(--card); border: .5px solid var(--card-edge);
+    box-shadow: 0 1px 0 rgba(255,255,255,.5) inset, 0 12px 28px -14px rgba(0,0,0,.4); font-size: 13.5px; }
+  .bubble img { width: 26px; height: 26px; }
+  .bars { display: inline-flex; gap: 3px; align-items: center; height: 18px; margin-left: 6px; }
+  .bars i { width: 3px; border-radius: 2px; background: var(--red); animation: bar 1s ease-in-out infinite; }
+  .bars i:nth-child(2){animation-delay:.12s}.bars i:nth-child(3){animation-delay:.24s}
+  .bars i:nth-child(4){animation-delay:.36s}.bars i:nth-child(5){animation-delay:.48s}
+  @keyframes bar { 0%,100% { height: 4px } 50% { height: 18px } }
+
+  /* precision levels illustration */
+  .levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; width: 100%; }
+  .scr { height: 118px; border-radius: 12px; position: relative; overflow: hidden;
+    background: linear-gradient(160deg, #dfe6f1, #c9d3e3); border: .5px solid rgba(0,0,0,.08);
+    box-shadow: 0 10px 24px -14px rgba(0,0,0,.45); margin-bottom: 10px; }
+  @media (prefers-color-scheme: dark) { .scr { background: linear-gradient(160deg, #2a2f3a, #1c2029); } }
+  .win { position: absolute; left: 14%; top: 18%; width: 62%; height: 64%; border-radius: 7px;
+    background: rgba(255,255,255,.85); box-shadow: 0 4px 12px rgba(0,0,0,.15); }
+  @media (prefers-color-scheme: dark) { .win { background: rgba(60,64,74,.95); } }
+  .win:before { content: ""; position: absolute; left: 7px; top: 6px; width: 26px; height: 6px;
+    background: radial-gradient(circle, #ff5f57 2.5px, transparent 3px) 0 0/9px 6px repeat-x; }
+  .el { position: absolute; left: 22%; top: 46%; width: 34%; height: 14%; border-radius: 4px;
+    background: rgba(10,132,255,.18); }
+  .hl-el { outline: 2px solid var(--accent); box-shadow: 0 0 16px 3px rgba(10,132,255,.55); }
+  .hl-win { box-shadow: 0 0 0 2px var(--accent), 0 0 22px 4px rgba(10,132,255,.45); }
+  .hl-scr { box-shadow: inset 0 0 0 3px rgba(10,132,255,.8), inset 0 0 30px 6px rgba(10,132,255,.45); }
+  .lv b { display: block; font-size: 13.5px; }
+  .lv span { color: var(--sub); font-size: 12px; }
+  .lv { text-align: left; }
+
+  /* phrase table */
+  .phr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; width: 100%; text-align: left; }
+  .ph { display: flex; gap: 10px; align-items: center; background: var(--card); border-radius: 12px;
+    padding: 9px 12px; border: .5px solid var(--card-edge); box-shadow: 0 6px 16px -12px rgba(0,0,0,.4); }
+  .ph code { font: 600 12.5px -apple-system; color: var(--accent); white-space: nowrap; }
+  .ph span { color: var(--sub); font-size: 12px; }
+
+  /* permissions */
+  .perms { width: 100%; max-width: 580px; display: flex; flex-direction: column; gap: 6px; text-align: left; }
+  .pp p.lead { margin-bottom: 14px; } .pp h2 { margin-top: 0; }
+  .perm { display: flex; align-items: center; gap: 12px; padding: 7px 12px 7px 14px; border-radius: 14px;
+    background: var(--card); border: .5px solid var(--card-edge);
+    box-shadow: 0 1px 0 rgba(255,255,255,.5) inset, 0 8px 20px -14px rgba(0,0,0,.4); }
+  .perm img { width: 22px; height: 22px; }
+  .perm .t { flex: 1; } .perm .t b { display: block; font-size: 13px; } .perm .t span { color: var(--sub); font-size: 12px; }
+  .note { color: var(--sub); font-size: 12px; margin-top: 12px; max-width: 540px; }
+  .pp .note { margin-top: 8px; }
+
+  /* buttons */
+  .btn { -webkit-appearance: none; border: 0; border-radius: 999px; padding: 7px 16px; font: 500 13px -apple-system;
+    color: var(--text); background: linear-gradient(rgba(255,255,255,.95), rgba(240,241,245,.95));
+    box-shadow: 0 0 0 .5px rgba(0,0,0,.12), 0 1px 0 #fff inset, 0 3px 8px -3px rgba(0,0,0,.25); }
+  @media (prefers-color-scheme: dark) { .btn { color: #f5f5f7; background: linear-gradient(rgba(255,255,255,.18), rgba(255,255,255,.1));
+    box-shadow: 0 0 0 .5px rgba(255,255,255,.15), 0 1px 0 rgba(255,255,255,.2) inset, 0 3px 8px -3px rgba(0,0,0,.5); } }
+  .btn.primary { color: #fff; background: linear-gradient(#3b9bff, #0a7cff);
+    box-shadow: 0 0 0 .5px rgba(0,60,160,.4), 0 1px 0 rgba(255,255,255,.35) inset, 0 6px 16px -6px rgba(10,132,255,.8); }
+  .btn:active { transform: translateY(1px); filter: brightness(.96); }
+  .btn.small { padding: 4px 12px; font-size: 12px; }
+
+  .foot { position: absolute; left: 0; right: 0; bottom: 0; height: 72px; display: flex; align-items: center;
+    justify-content: space-between; padding: 0 28px; }
+  .dots { display: flex; gap: 7px; }
+  .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); transition: all .3s; }
+  .dots i.on { width: 20px; border-radius: 4px; background: var(--accent); }
+  .privacy { display: inline-flex; align-items: center; gap: 8px; color: var(--sub); font-size: 12px; margin-top: 18px; }
+  .privacy img { width: 18px; height: 18px; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage"></div>
+<div class="foot">
+  <button class="btn" id="back"></button>
+  <div class="dots" id="dots"></div>
+  <button class="btn primary" id="next"></button>
+</div>
+<script>
+/*BOOT*/
+const B = window.BOOT || {lang: "en", icons: {}, page: 0, perms: {}, launcher: "Terminal"};
+const L = {
+ en: {
+  back: "Back", next: "Continue", start: "Get Started", done: "Done", later: "Later",
+  w_t: "Look. Talk. Done.", w_s: "Gaze Bridge lets you point at anything on your Mac with your eyes, then talk about it — to Claude, or to your Mac.",
+  w1t: "Your eyes point", w1s: "A soft glow follows where you look and settles on what you're reading.",
+  w2t: "Your voice explains", w2s: "Hold right ⌥, say what you want. Claude gets your words, a screenshot and what you were looking at.",
+  w3t: "Your hands rest", w3s: "Hold right ⌘ to click, scroll or focus a window just by looking at it.",
+  privacy: "The camera image and your voice never leave this Mac.",
+  g_t: "Precision you can see", g_s: "Webcam tracking is never pixel-perfect, so Gaze Bridge tells you how sure it is — and only promises what it can deliver.",
+  g1t: "Element", g1s: "Facing the screen at your usual distance: it locks onto a button, a line, a link.",
+  g2t: "Window", g2s: "A little off-centre: it picks the whole window and lets Claude work out the rest.",
+  g3t: "Screen", g3s: "Far away or on a side screen: the edge glows and the whole screen is shared.",
+  g_n: "What you were looking at stays selected for 2 seconds — and is frozen while you speak, so it never jumps away.",
+  c_t: "Talk to Claude", c_s: "Look at something, hold the right Option key and speak in any language. Let go to send.",
+  hold: "hold", release: "release to send",
+  c_e1: "“Why is this test failing?”", c_e2: "“Muda esta cor para azul”", c_e3: "“Summarise this paragraph”",
+  c_n: "Claude receives your words, the selected element or window, and a marked screenshot. If it isn't sure what you mean, it asks.",
+  m_t: "Commands, hands-free", m_s: "Hold the right Command key and say what to do with what you're looking at.",
+  p_click: "presses the button or link", p_double: "double-clicks", p_down: "scrolls the window", p_up: "scrolls back up",
+  p_focus: "brings the window forward", p_type: "types the rest of the sentence", p_send: "presses Return",
+  p_pin: "remembers this for Claude", p_rec: "re-centres on a dot", p_cal: "runs calibration again",
+  pe_t: "A few permissions", pe_s: "macOS asks once. They're granted to the app that starts Gaze Bridge",
+  pe_cam: "Camera", pe_cam_s: "to see where you look — frames are processed and discarded",
+  pe_mic: "Microphone", pe_mic_s: "only while you hold the talk key",
+  pe_ax: "Accessibility", pe_ax_s: "to know which button or window is under your gaze",
+  pe_scr: "Screen Recording", pe_scr_s: "for the screenshot sent with your message",
+  pe_in: "Input Monitoring", pe_in_s: "to notice when you hold right ⌥ or ⌘",
+  open: "Open Settings", granted: "Allowed", missing: "Needed", restart: "After allowing something, quit and reopen Gaze Bridge from the menu bar.",
+  k_t: "Teach it your eyes", k_s: "Look at 13 dots per screen. Follow the little hint under each one — lean, sit back, turn — so it keeps working when you move.",
+  k_1: "Takes about a minute per screen", k_2: "Sit as you normally do, face well lit", k_3: "Recalibrate any time from the menu bar",
+  calibrate: "Calibrate Now",
+  x_t: "Experiments", x_s: "Off the screen and into the real world. Try them from the menu bar.",
+  x1t: "Write in the air", x1s: "Hold right ⇧, pinch thumb and index finger and write. Let go and it's typed where your cursor is.",
+  x2t: "Hand gestures", x2s: "A quick pinch clicks what's selected. Point and move up or down to scroll. Hold up an open palm to pause.",
+  x3t: "Glance at your phone", x3s: "Look down at your iPhone for a second: what you were reading on the Mac is on its clipboard. With iPhone Mirroring open, your hand becomes a finger on the phone.",
+  f_t: "You're all set", f_s: "Gaze Bridge lives in the menu bar. Click the eye for status, settings and this guide.",
+ },
+ pt: {
+  back: "Voltar", next: "Continuar", start: "Começar", done: "Concluído", later: "Mais tarde",
+  w_t: "Olhe. Fale. Feito.", w_s: "O Gaze Bridge deixa-o apontar para qualquer coisa no Mac com os olhos e depois falar sobre isso — com o Claude ou com o próprio Mac.",
+  w1t: "Os olhos apontam", w1s: "Um brilho suave segue o seu olhar e assenta no que está a ler.",
+  w2t: "A voz explica", w2s: "Mantenha o ⌥ direito e diga o que quer. O Claude recebe as palavras, uma captura e o que estava a ver.",
+  w3t: "As mãos descansam", w3s: "Mantenha o ⌘ direito para clicar, deslocar ou trazer uma janela à frente só com o olhar.",
+  privacy: "A imagem da câmara e a sua voz nunca saem deste Mac.",
+  g_t: "Precisão à vista", g_s: "Uma webcam nunca é perfeita ao pixel, por isso o Gaze Bridge mostra quão seguro está — e só promete o que consegue cumprir.",
+  g1t: "Elemento", g1s: "De frente para o ecrã, à distância habitual: fixa um botão, uma linha, um link.",
+  g2t: "Janela", g2s: "Um pouco ao lado: escolhe a janela inteira e o Claude percebe o resto.",
+  g3t: "Ecrã", g3s: "Longe ou num ecrã lateral: a margem brilha e partilha o ecrã todo.",
+  g_n: "O que estava a ver fica selecionado 2 segundos — e congela enquanto fala, para nunca fugir.",
+  c_t: "Fale com o Claude", c_s: "Olhe para algo, mantenha a tecla Option direita e fale em qualquer língua. Solte para enviar.",
+  hold: "manter", release: "soltar para enviar",
+  c_e1: "“Porque é que este teste falha?”", c_e2: "“Make this colour blue”", c_e3: "“Resume este parágrafo”",
+  c_n: "O Claude recebe as suas palavras, o elemento ou janela selecionado e uma captura assinalada. Se não tiver a certeza, pergunta.",
+  m_t: "Comandos sem mãos", m_s: "Mantenha a tecla Command direita e diga o que fazer com aquilo que está a ver.",
+  p_click: "carrega no botão ou link", p_double: "faz duplo clique", p_down: "desloca a janela", p_up: "volta para cima",
+  p_focus: "traz a janela à frente", p_type: "escreve o resto da frase", p_send: "carrega em Enter",
+  p_pin: "guarda isto para o Claude", p_rec: "recentra num ponto", p_cal: "calibra de novo",
+  pe_t: "Algumas permissões", pe_s: "O macOS pede uma vez. São dadas à app que inicia o Gaze Bridge",
+  pe_cam: "Câmara", pe_cam_s: "para ver para onde olha — as imagens são processadas e descartadas",
+  pe_mic: "Microfone", pe_mic_s: "só enquanto mantém a tecla de falar",
+  pe_ax: "Acessibilidade", pe_ax_s: "para saber que botão ou janela está debaixo do olhar",
+  pe_scr: "Gravação de ecrã", pe_scr_s: "para a captura enviada com a mensagem",
+  pe_in: "Monitorização de entrada", pe_in_s: "para notar quando mantém ⌥ ou ⌘ direito",
+  open: "Abrir Definições", granted: "Permitido", missing: "Necessário", restart: "Depois de permitir algo, saia e reabra o Gaze Bridge a partir da barra de menus.",
+  k_t: "Ensine-lhe os seus olhos", k_s: "Olhe para 13 pontos por ecrã. Siga a pequena dica por baixo de cada um — incline-se, recue, vire-se — para continuar a funcionar quando se mexe.",
+  k_1: "Cerca de um minuto por ecrã", k_2: "Sente-se como habitualmente, cara bem iluminada", k_3: "Recalibre quando quiser na barra de menus",
+  calibrate: "Calibrar agora",
+  x_t: "Experiências", x_s: "Para fora do ecrã e para o mundo real. Experimente-as a partir da barra de menus.",
+  x1t: "Escreva no ar", x1s: "Mantenha ⇧ direito, junte polegar e indicador e escreva. Solte e fica escrito onde está o cursor.",
+  x2t: "Gestos com a mão", x2s: "Uma pinça rápida clica no que está selecionado. Aponte e mova para cima ou baixo para deslocar. Mostre a palma para pausar.",
+  x3t: "Olhe para o telemóvel", x3s: "Olhe um segundo para o iPhone: o que estava a ler no Mac fica na área de transferência dele. Com o Espelhamento do iPhone aberto, a mão passa a ser um dedo no telemóvel.",
+  f_t: "Está tudo pronto", f_s: "O Gaze Bridge vive na barra de menus. Clique no olho para o estado, as opções e este guia.",
+ }
+};
+const t = L[B.lang] || L.en;
+const I = B.icons || {};
+const img = (k, c) => I[k] ? `<img class="${c||''}" src="${I[k]}">` : "";
+const send = (m) => { try { webkit.messageHandlers.gb.postMessage(m); } catch (e) {} };
+
+const cmdRows = B.lang === "pt"
+ ? [["clica · click", t.p_click], ["duplo clique", t.p_double], ["desce · scroll down", t.p_down], ["sobe · scroll up", t.p_up],
+    ["foca · focus", t.p_focus], ["escreve … · type …", t.p_type], ["envia · send", t.p_send], ["marca · pin", t.p_pin],
+    ["recentra · recenter", t.p_rec], ["recalibra", t.p_cal]]
+ : [["click · clica", t.p_click], ["double click", t.p_double], ["scroll down · desce", t.p_down], ["scroll up · sobe", t.p_up],
+    ["focus · foca", t.p_focus], ["type … · escreve …", t.p_type], ["send · envia", t.p_send], ["pin · marca", t.p_pin],
+    ["recenter · recentra", t.p_rec], ["recalibrate", t.p_cal]];
+
+const permRows = [["camera", t.pe_cam, t.pe_cam_s], ["microphone", t.pe_mic, t.pe_mic_s],
+  ["accessibility", t.pe_ax, t.pe_ax_s], ["screen", t.pe_scr, t.pe_scr_s], ["input", t.pe_in, t.pe_in_s]];
+
+const pages = [
+ () => `${img("eye","hero")}<h1>${t.w_t}</h1><p class="lead">${t.w_s}</p>
+   <div class="cards">
+     <div class="card">${img("eye","icon")}<b>${t.w1t}</b><span>${t.w1s}</span></div>
+     <div class="card">${img("wave","icon")}<b>${t.w2t}</b><span>${t.w2s}</span></div>
+     <div class="card">${img("cmd","icon")}<b>${t.w3t}</b><span>${t.w3s}</span></div>
+   </div>
+   <div class="privacy">${img("lock")}${t.privacy}</div>`,
+ () => `${img("layers","icon")}<h2>${t.g_t}</h2><p class="lead">${t.g_s}</p>
+   <div class="levels">
+     <div class="lv"><div class="scr"><div class="win"><div class="el hl-el"></div></div></div><b>${t.g1t}</b><span>${t.g1s}</span></div>
+     <div class="lv"><div class="scr"><div class="win hl-win"></div></div><b>${t.g2t}</b><span>${t.g2s}</span></div>
+     <div class="lv"><div class="scr hl-scr"><div class="win"></div></div><b>${t.g3t}</b><span>${t.g3s}</span></div>
+   </div><p class="note">${t.g_n}</p>`,
+ () => `${img("wave","icon")}<h2>${t.c_t}</h2><p class="lead">${t.c_s}</p>
+   <div class="keys"><div class="key wide press"><span class="g">⌥</span><span class="l">OPTION · ${t.hold}</span></div></div>
+   <div class="bubble">${img("wave")}<span>${t.c_e1}</span><span class="bars"><i></i><i></i><i></i><i></i><i></i></span></div>
+   <div style="height:10px"></div>
+   <div class="bubble">${img("wave")}<span>${t.c_e2}</span></div>
+   <p class="note">${t.c_n}</p>`,
+ () => `${img("cmd","icon")}<h2>${t.m_t}</h2><p class="lead">${t.m_s}</p>
+   <div class="keys"><div class="key wide press"><span class="g">⌘</span><span class="l">COMMAND · ${t.hold}</span></div></div>
+   <div class="phr">${cmdRows.map(r => `<div class="ph"><code>${r[0]}</code><span>${r[1]}</span></div>`).join("")}</div>`,
+ () => `<div class="pp" style="width:100%;display:flex;flex-direction:column;align-items:center">${img("lock","icon")}<h2>${t.pe_t}</h2><p class="lead">${t.pe_s} (<b>${B.launcher}</b>).</p>
+   <div class="perms" id="perms"></div><p class="note">${t.restart}</p></div>`,
+ () => `${img("grid","hero")}<h2>${t.k_t}</h2><p class="lead">${t.k_s}</p>
+   <div class="cards">
+     <div class="card">${img("grid","icon")}<b>${t.k_1}</b></div>
+     <div class="card">${img("person","icon")}<b>${t.k_2}</b></div>
+     <div class="card">${img("eye","icon")}<b>${t.k_3}</b></div>
+   </div>
+   <div style="margin-top:24px;display:flex;gap:10px"><button class="btn primary" onclick="send({action:'calibrate'})">${t.calibrate}</button></div>`,
+ () => `${img("hand","icon")}<h2>${t.x_t}</h2><p class="lead">${t.x_s}</p>
+   <div class="keys"><div class="key wide press"><span class="g">⇧</span><span class="l">SHIFT · ${t.hold}</span></div></div>
+   <div class="cards">
+     <div class="card">${img("hand","icon")}<b>${t.x1t}</b><span>${t.x1s}</span></div>
+     <div class="card">${img("pinch","icon")}<b>${t.x2t}</b><span>${t.x2s}</span></div>
+     <div class="card">${img("phone","icon")}<b>${t.x3t}</b><span>${t.x3s}</span></div>
+   </div>`,
+ () => `${img("check","hero")}<h1>${t.f_t}</h1><p class="lead">${t.f_s}</p>
+   <div class="keys"><div class="key"><span class="g">⌥</span><span class="l">CLAUDE</span></div>
+   <span class="plus">·</span><div class="key"><span class="g">⌘</span><span class="l">COMMAND</span></div></div>
+   <div class="privacy">${img("lock")}${t.privacy}</div>`,
+];
+
+const stage = document.getElementById("stage");
+pages.forEach((f, i) => { const d = document.createElement("div"); d.className = "page"; d.innerHTML = f(); stage.appendChild(d); });
+const els = [...stage.children];
+const dots = document.getElementById("dots");
+els.forEach(() => dots.appendChild(document.createElement("i")));
+let cur = -1;
+
+function setPerms(p) {
+  B.perms = p;
+  const box = document.getElementById("perms");
+  if (!box) return;
+  box.innerHTML = permRows.map(([k, name, why]) => {
+    const ok = p[k] === true, unknown = p[k] === null || p[k] === undefined;
+    const badge = ok ? img("check") : img("warn");
+    const right = ok ? `<span style="color:var(--green);font-weight:600;font-size:12px">${t.granted}</span>`
+                     : `<button class="btn small" onclick="send({action:'settings',pane:'${k}'})">${t.open}</button>`;
+    return `<div class="perm">${unknown ? img("warn") : badge}<div class="t"><b>${name}</b><span>${why}</span></div>${right}</div>`;
+  }).join("");
+}
+function go(i) {
+  i = Math.max(0, Math.min(els.length - 1, i));
+  els.forEach((e, k) => { e.classList.toggle("on", k === i); e.classList.toggle("off", k < i); });
+  [...dots.children].forEach((d, k) => d.classList.toggle("on", k === i));
+  cur = i;
+  document.getElementById("back").style.visibility = i === 0 ? "hidden" : "visible";
+  document.getElementById("back").textContent = t.back;
+  document.getElementById("next").textContent = i === 0 ? t.start : i === els.length - 1 ? t.done : t.next;
+  if (els[i].querySelector("#perms")) { setPerms(B.perms); send({action: "perms"}); }
+}
+document.getElementById("back").onclick = () => go(cur - 1);
+document.getElementById("next").onclick = () => cur === els.length - 1 ? send({action: "close"}) : go(cur + 1);
+document.addEventListener("keydown", e => { if (e.key === "ArrowRight" || e.key === "Enter") document.getElementById("next").click();
+  if (e.key === "ArrowLeft") go(cur - 1); if (e.key === "Escape") send({action: "close"}); });
+go(B.page || 0);
+</script>
+</body>
+</html>

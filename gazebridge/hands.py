@@ -1,0 +1,502 @@
+"""Real-world experiments with the same webcam:
+
+  * Air writing  - hold right Shift, pinch thumb and index finger and write in the air;
+                   release and the handwriting is read (Apple Vision, offline) and typed.
+  * Hand gestures - pinch-tap = click what's selected, point and move up/down = scroll,
+                   open palm held = pause / resume.
+  * Phone glance - look down at your phone for a moment and what you were looking at
+                   on the Mac lands on the clipboard (Universal Clipboard -> iPhone).
+"""
+from __future__ import annotations
+
+import math
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .model import OneEuro
+
+MODEL = Path(__file__).resolve().parent.parent / "models" / "hand_landmarker.task"
+
+# camera-image region that maps onto the writing pad (mirrored x, normalised)
+PAD_X = (0.15, 0.85)
+PAD_Y = (0.18, 0.75)
+PAD_ASPECT = 900 / 400
+
+
+def _d(a, b, ar):
+    return math.hypot((a.x - b.x) * ar, a.y - b.y)
+
+
+class Hands:
+    """MediaPipe hand landmarks -> pen strokes and gesture events. Runs in the camera
+    thread, only while writing or when gestures are on."""
+
+    def __init__(self, log):
+        from mediapipe.tasks.python import BaseOptions, vision
+        self.log = log
+        opts = vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(MODEL)),
+            running_mode=vision.RunningMode.VIDEO, num_hands=1,
+            min_hand_detection_confidence=0.5, min_hand_presence_confidence=0.5,
+            min_tracking_confidence=0.5)
+        self.lm = vision.HandLandmarker.create_from_options(opts)
+        self.lock = threading.Lock()
+        self.gestures = False
+        self.writing = False
+        self.strokes: list[list[tuple[float, float]]] = []
+        self.tip = None          # pad coords 0..1 (None = no hand)
+        self.pen = False
+        self.fx = OneEuro(1.2, 0.02)
+        self.events: list = []
+        self._pinch_t = None
+        self._pinch_xy = None
+        self._palm_since = None
+        self._point_y = None
+        self._point_since = None
+        self._last_ts = -1
+        self.status = {"seen": False, "t": 0.0}
+        self.suspect = False     # this detection may be an ear / face edge
+        self._wand_arm = None
+        self.wand = Wand()
+        self._wand_until = 0.0
+        self._wand_pinch = False
+        self._thumb_since = None
+        self._xs = []
+        self._swipe_block = 0.0
+        self.touch_frame = None      # iPhone Mirroring window while air touch is on
+        self._touch_pinch = False
+        from .iphone import AirTouch
+        self.air = AirTouch()
+
+    @property
+    def active(self):
+        return self.writing or self.gestures or self.touch_frame is not None
+
+    # ------------------------------------------------------------- writing
+    def begin_write(self):
+        with self.lock:
+            self.strokes, self.pen, self.writing = [], False, True
+            self.fx = OneEuro(1.2, 0.02)
+
+    def end_write(self):
+        with self.lock:
+            self.writing, self.pen = False, False
+            return [s for s in self.strokes if len(s) > 1]
+
+    def snapshot(self):
+        with self.lock:
+            return [list(s) for s in self.strokes], self.tip, self.pen
+
+    # ------------------------------------------------------------- per frame
+    def _suspect(self, res, h, ar, face):
+        """True when the detection could be an ear, hair or the edge of the face.
+        Such detections are still tracked (the hand is never dropped); they just
+        can't START the wand. face: (x0, y0, x1, y1) of the face, camera coords."""
+        score = res.handedness[0][0].score if res.handedness else 1.0
+        size = _d(h[0], h[9], ar)
+        if score < 0.6 or size < 0.05:
+            return True
+        if face is None:
+            return False
+        fx0, fy0, fx1, fy1 = face
+        fw = fx1 - fx0
+        zx0, zx1, zy0, zy1 = fx0 - 0.4 * fw, fx1 + 0.4 * fw, fy0 - 0.1 * fw, fy1 + 0.05 * fw
+        xs, ys = [p.x for p in h], [p.y for p in h]
+        hx0, hx1, hy0, hy1 = min(xs), max(xs), min(ys), max(ys)
+        ix = max(0.0, min(hx1, zx1) - max(hx0, zx0))
+        iy = max(0.0, min(hy1, zy1) - max(hy0, zy0))
+        inside = ix * iy / max((hx1 - hx0) * (hy1 - hy0), 1e-6)
+        # mostly over the head and not clearly bigger than an ear
+        return inside > 0.5 and size < 0.55 * fw * ar
+
+    def process(self, mp_image, ts_ms, now, W, H, face=None):
+        if ts_ms <= self._last_ts:
+            ts_ms = self._last_ts + 1
+        self._last_ts = ts_ms
+        res = self.lm.detect_for_video(mp_image, ts_ms)
+        self.suspect = bool(res.hand_landmarks) and self._suspect(res, res.hand_landmarks[0], W / H, face)
+        self._coach(res, now, W, H)
+        if self.suspect and not self.wand.on and self.gestures:
+            self.status["hint"] = "away_face"
+        if not res.hand_landmarks:
+            with self.lock:
+                self.tip = None
+                if self.pen:
+                    self.pen = False
+            self._pinch_t = self._palm_since = self._point_since = None
+            self._touch_pinch = False
+            if self.touch_frame is not None or self.air.down:
+                self.air.update(self.touch_frame, None, False)
+            ev = []
+            if self.wand.on and now > self._wand_until:
+                if self.wand.down:
+                    ev.append(("drag", False))
+                self.wand.stop()
+                ev.append(("wand", False))
+            return ev
+        h = res.hand_landmarks[0]
+        ar = W / H
+        size = _d(h[0], h[9], ar) + 1e-6
+        pinch = _d(h[4], h[8], ar) / size
+        ext = [_d(h[0], h[t], ar) > _d(h[0], h[p], ar) * 1.12 for t, p in ((8, 6), (12, 10), (16, 14), (20, 18))]
+
+        # fingertip (between thumb and index while pinching) -> pad coordinates
+        px = 1 - (h[4].x + h[8].x) / 2 if pinch < 0.5 else 1 - h[8].x
+        py = (h[4].y + h[8].y) / 2 if pinch < 0.5 else h[8].y
+        u = (px - PAD_X[0]) / (PAD_X[1] - PAD_X[0])
+        v = (py - PAD_Y[0]) / (PAD_Y[1] - PAD_Y[0])
+        u, v = self.fx((u, v), now)
+        u, v = float(np.clip(u, 0, 1)), float(np.clip(v, 0, 1))
+
+        with self.lock:
+            self.tip = (u, v)
+            if self.writing:
+                if not self.pen and pinch < 0.28:
+                    self.pen = True
+                    self.strokes.append([(u, v)])
+                elif self.pen and pinch > 0.42:
+                    self.pen = False
+                elif self.pen:
+                    last = self.strokes[-1][-1]
+                    if math.hypot(u - last[0], (v - last[1]) / PAD_ASPECT) > 0.002:
+                        self.strokes[-1].append((u, v))
+                return []
+        if self.touch_frame is not None:      # your finger on the mirrored iPhone
+            if not self._touch_pinch and pinch < 0.28:
+                self._touch_pinch = True
+            elif self._touch_pinch and pinch > 0.42:
+                self._touch_pinch = False
+            self.air.update(self.touch_frame, (u, v), self._touch_pinch)
+            return []
+        if self.air.down:
+            self.air.update(None, None, False)
+        if not self.gestures:
+            return []
+        return self._gestures(h, ar, pinch, ext, u, v, now)
+
+    def _coach(self, res, now, W, H):
+        """What the camera sees of your hand, for the on-screen hand guide:
+        where it is in the frame, its pose, and a tip when tracking will struggle."""
+        st = self.status
+        if not res.hand_landmarks:
+            st.update(seen=False, pose=None, hint="raise" if now - st.get("t", 0) > 0.6 else st.get("hint"))
+            return
+        h = res.hand_landmarks[0]
+        xs = [1 - p.x for p in h]
+        ys = [p.y for p in h]
+        ar = W / H
+        size = _d(h[0], h[9], ar)
+        score = res.handedness[0][0].score if res.handedness else 1.0
+        hint = None
+        if min(xs) < 0.02:
+            hint = "right"           # mirrored: near the left edge of what you see -> move right
+        elif max(xs) > 0.98:
+            hint = "left"
+        elif min(ys) < 0.02:
+            hint = "lower"
+        elif max(ys) > 0.98:
+            hint = "higher"
+        elif size < 0.11:
+            hint = "closer"
+        elif size > 0.42:
+            hint = "further"
+        elif score < 0.75:
+            hint = "whole"
+        pinch = _d(h[4], h[8], ar) / (size + 1e-6)
+        ext = [_d(h[0], h[t], ar) > _d(h[0], h[q], ar) * 1.12 for t, q in ((8, 6), (12, 10), (16, 14), (20, 18))]
+        if self.wand.on:
+            pose = "grab" if self.wand.down else "press" if self.wand.pending else "wand"
+        elif pinch < 0.28:
+            pose = "pinch"
+        elif all(ext):
+            pose = "palm"
+        elif ext[0] and ext[1] and not ext[2] and not ext[3]:
+            pose = "vee"
+        elif ext[0] and not any(ext[1:]):
+            pose = "point"
+        elif not any(ext):
+            pose = "fist"
+        else:
+            pose = "hand"
+        st.update(seen=True, t=now, x=sum(xs) / len(xs), y=sum(ys) / len(ys),
+                  box=(min(xs), min(ys), max(xs), max(ys)), pose=pose, hint=hint)
+
+    def _gestures(self, h, ar, pinch, ext, u, v, now):
+        """Hand poses (gestures on):
+           point (index only)        -> wand: the pointer follows your hand over every screen
+             while in wand: pinch = mouse down, move = drag, release = drop (quick = click)
+           pinch tap (no wand)       -> click the element your eyes selected
+           two fingers up, move      -> scroll
+           open palm, hold 1 s       -> pause / resume
+           thumbs up, hold 0.6 s     -> Return (send / confirm)
+           open hand, fast sideways  -> next / previous desktop (Space)"""
+        ev = []
+        index, middle, ring, pinky = ext
+        size = _d(h[0], h[9], ar) + 1e-6
+        thumb_out = _d(h[4], h[5], ar) / size > 0.75
+        palm = all(ext) and pinch > 0.6
+        point = index and not middle and not ring and not pinky
+        vee = index and middle and not ring and not pinky
+        thumbs_up = not any(ext) and thumb_out and h[4].y < min(h[i].y for i in (6, 10, 14, 18)) - 0.04
+
+        # ---- wand: knuckle-anchored so pinching doesn't move the pointer
+        wx, wy = 1 - h[5].x, h[5].y
+        if point and not self.wand.on and not self.suspect:
+            self._wand_arm = self._wand_arm or now
+            if now - self._wand_arm > 0.25:     # a deliberate point, not a passing shape
+                self.wand.start()
+                ev.append(("wand", True))
+        elif not point or self.suspect:
+            self._wand_arm = None
+        if self.wand.on:
+            self._wand_until = now + 1.5
+            if palm:
+                self.wand.stop()
+                ev.append(("wand", False))
+            else:
+                if not self._wand_pinch and pinch < 0.3:
+                    self._wand_pinch = True
+                elif self._wand_pinch and pinch > 0.45:
+                    self._wand_pinch = False
+                r = self.wand.update(wx, wy, self._wand_pinch, now)
+                if r == "click":
+                    ev.append(("wand_click", self.wand.p))
+                elif r in ("drag", "drop"):
+                    ev.append(("drag", r == "drag"))
+                elif r == "press":
+                    ev.append(("wand_press", self.wand.p))
+                return ev
+
+        # ---- pinch tap: click what the eyes selected
+        if pinch < 0.25 and self._pinch_t is None:
+            self._pinch_t, self._pinch_xy = now, (u, v)
+        elif pinch > 0.42 and self._pinch_t is not None:
+            dt = now - self._pinch_t
+            moved = math.hypot(u - self._pinch_xy[0], v - self._pinch_xy[1])
+            if 0.06 < dt < 0.45 and moved < 0.05:
+                ev.append(("click", None))
+            self._pinch_t = None
+        # ---- open palm held = pause / resume; fast sideways = switch desktop
+        self._xs.append((now, wx))
+        while self._xs and now - self._xs[0][0] > 0.25:
+            self._xs.pop(0)
+        if all(ext) and len(self._xs) > 3 and now > self._swipe_block:
+            vx = (self._xs[-1][1] - self._xs[0][1]) / max(self._xs[-1][0] - self._xs[0][0], 1e-3)
+            if abs(vx) > 1.6:
+                ev.append(("space", 1 if vx > 0 else -1))
+                self._swipe_block = now + 1.0
+                self._palm_since = None
+        if palm:
+            self._palm_since = self._palm_since or now
+            if now - self._palm_since > 1.0:
+                ev.append(("palm", None))
+                self._palm_since = now + 2.0     # don't repeat right away
+        else:
+            self._palm_since = None
+        # ---- thumbs up held = Return
+        if thumbs_up:
+            self._thumb_since = self._thumb_since or now
+            if now - self._thumb_since > 0.6:
+                ev.append(("enter", None))
+                self._thumb_since = now + 2.0
+        else:
+            self._thumb_since = None
+        # ---- two fingers up and move = scroll
+        if vee and pinch > 0.45:
+            if self._point_since is None:
+                self._point_since, self._point_y = now, v
+            elif now - self._point_since > 0.2:
+                dy = v - self._point_y
+                if abs(dy) > 0.012:
+                    ev.append(("scroll", dy))
+                    self._point_y = v
+        else:
+            self._point_since = None
+        return ev
+
+
+class Wand:
+    """Absolute 'laser pointer': the camera area maps onto the whole desktop (every
+    screen), smoothed; drives the real mouse pointer, with press/drag/release."""
+
+    REGION_X = (0.12, 0.88)
+    REGION_Y = (0.12, 0.78)
+    HOLD_S = 1.0          # pinch shorter than this = click; longer = press and drag
+
+    def __init__(self):
+        import Quartz as Q
+        self.Q = Q
+        self.on = False
+        self.down = False
+        self.pending = None     # (t, point) while a pinch could still be a click
+        self.hist = []
+        self.down_at = None
+        self.p = None
+        self.f = OneEuro(0.8, 0.004)
+        self.src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
+        self.refresh()
+
+    def refresh(self):
+        from . import macos
+        self.displays = macos.displays()
+        xs = [d["x"] for d in self.displays] + [d["x"] + d["w"] for d in self.displays]
+        ys = [d["y"] for d in self.displays] + [d["y"] + d["h"] for d in self.displays]
+        self.box = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+    def start(self):
+        self.on, self.f = True, OneEuro(0.8, 0.004)
+        self.refresh()
+
+    def stop(self):
+        if self.down and self.p:
+            self._post(self.Q.kCGEventLeftMouseUp, self.p)
+        self.on, self.down, self.pending = False, False, None
+
+    def _post(self, t, p):
+        self.Q.CGEventPost(self.Q.kCGHIDEventTap,
+                           self.Q.CGEventCreateMouseEvent(self.src, t, p, self.Q.kCGMouseButtonLeft))
+
+    def update(self, x, y, pinched, now):
+        from . import macos
+        u = (x - self.REGION_X[0]) / (self.REGION_X[1] - self.REGION_X[0])
+        v = (y - self.REGION_Y[0]) / (self.REGION_Y[1] - self.REGION_Y[0])
+        u, v = self.f((min(max(u, 0), 1), min(max(v, 0), 1)), now)
+        bx, by, bw, bh = self.box
+        p = macos.clamp_to_displays(bx + u * bw, by + v * bh, self.displays)
+        Q = self.Q
+        self.hist.append((now, p))
+        while len(self.hist) > 2 and now - self.hist[0][0] > 0.3:
+            self.hist.pop(0)
+        ev = None
+        if pinched and self.pending is None and not self.down:
+            # Pinching moves the hand a little: anchor where the pointer was just before.
+            anchor = next((q for t, q in self.hist if now - t <= 0.15), p)
+            self.pending = (now, anchor)
+            self._post(Q.kCGEventMouseMoved, anchor)
+            self.p = anchor
+            return "press"
+        if self.pending is not None:
+            t0, anchor = self.pending
+            if not pinched:                       # released within HOLD_S: a click
+                self._post(Q.kCGEventLeftMouseDown, anchor)
+                self._post(Q.kCGEventLeftMouseUp, anchor)
+                self.pending = None
+                self.p = anchor
+                return "click"
+            if now - t0 < self.HOLD_S:            # still deciding: pointer stays put
+                return None
+            self._post(Q.kCGEventLeftMouseDown, anchor)   # held long enough: start a drag
+            self.pending = None
+            self.down, self.down_at = True, now
+            self.p = anchor
+            return "drag"
+        if not pinched and self.down:
+            self._post(Q.kCGEventLeftMouseUp, p)
+            self.down = False
+            ev = "drop"
+        elif self.p is None or abs(p[0] - self.p[0]) + abs(p[1] - self.p[1]) > 1.0:
+            self._post(Q.kCGEventLeftMouseDragged if self.down else Q.kCGEventMouseMoved, p)
+        self.p = p
+        return ev
+
+
+# ================================================================== recognition
+def render_strokes(strokes, path, width=1800):
+    import cv2
+    h = int(width / PAD_ASPECT)
+    img = np.full((h, width), 255, np.uint8)
+    pts_all = np.array([p for s in strokes for p in s])
+    # crop to the ink with a margin so small writing still fills the image
+    lo, hi = pts_all.min(0), pts_all.max(0)
+    cx, cy = (lo + hi) / 2
+    scale = min(h * 0.75 / max(hi[1] - lo[1], 0.02), width * 0.85 / max((hi[0] - lo[0]) * PAD_ASPECT, 0.02))
+    for s in strokes:
+        p = np.array([((x - cx) * PAD_ASPECT * scale + width / 2, (y - cy) * scale + h / 2) for x, y in s])
+        cv2.polylines(img, [p.astype(np.int32)], False, 0, thickness=max(10, int(h / 28)), lineType=cv2.LINE_AA)
+    cv2.imwrite(path, img)
+    return path
+
+
+def recognize(strokes, languages=("pt-BR", "en-US")) -> str:
+    """Handwriting -> text with Apple's Vision framework (on-device)."""
+    import Vision
+    from Foundation import NSURL
+    path = render_strokes(strokes, tempfile.mktemp(suffix=".png", prefix="gaze-ink-"))
+    url = NSURL.fileURLWithPath_(path)
+    lines = []
+    # accurate (0) reads cursive best; fast (1) as a fallback when it returns nothing
+    for level in (0, 1):
+        req = Vision.VNRecognizeTextRequest.alloc().init()
+        req.setRecognitionLevel_(level)
+        req.setUsesLanguageCorrection_(True)
+        req.setRecognitionLanguages_(list(languages) if level == 0 else ["en-US"])
+        handler = Vision.VNImageRequestHandler.alloc().initWithURL_options_(url, None)
+        ok, _ = handler.performRequests_error_([req], None)
+        for o in (req.results() or []) if ok else []:
+            c = o.topCandidates_(1)
+            if c:
+                lines.append((o.boundingBox().origin.y, str(c[0].string())))
+        if lines:
+            break
+    Path(path).unlink(missing_ok=True)
+    return " ".join(t for _, t in sorted(lines, key=lambda r: -r[0])).strip()
+
+
+# ================================================================== phone glance
+class PhoneGlance:
+    """Looking down past the bottom of your screens (at a phone on the desk) for a
+    moment. Learns what 'below the screens' means from the calibration data."""
+
+    def __init__(self, hold_s=1.2):
+        self.hold_s = hold_s
+        self.ready = False
+        self.since = None
+        self.fired = False
+        self.score = 0.0
+
+    def fit(self, X, Y):
+        X, Y = np.asarray(X), np.asarray(Y)
+        if len(X) < 30:
+            return
+        y = Y[:, 1]
+        self.sp = 1.0 if np.corrcoef(X[:, 5], y)[0, 1] >= 0 else -1.0     # head pitch
+        self.sb = 1.0 if np.corrcoef(X[:, 3], y)[0, 1] >= 0 else -1.0     # eyes up/down
+        self.p_edge = np.percentile(self.sp * X[:, 5], 98)
+        self.b_edge = np.percentile(self.sb * X[:, 3], 98)
+        self.ready = True
+
+    def update(self, vec, now) -> bool:
+        if not self.ready:
+            return False
+        p = self.sp * vec[5] - self.p_edge
+        b = self.sb * vec[3] - self.b_edge
+        self.score = max(p, 0) / 0.10 + max(b, 0) / 0.20
+        if self.score > 1.0:
+            self.since = self.since or now
+            if now - self.since > self.hold_s and not self.fired:
+                self.fired = True
+                return True
+        elif self.score < 0.6:
+            self.since, self.fired = None, False
+        return False
+
+
+def copy_to_clipboard(text=None, image_path=None):
+    """Put text and/or an image on the clipboard; with Universal Clipboard it's on
+    your iPhone too (same Apple Account, Handoff on)."""
+    from AppKit import NSImage, NSPasteboard, NSPasteboardTypeString
+    pb = NSPasteboard.generalPasteboard()
+    pb.clearContents()
+    objs = []
+    if image_path:
+        img = NSImage.alloc().initWithContentsOfFile_(image_path)
+        if img is not None:
+            objs.append(img)
+    if objs:
+        pb.writeObjects_(objs)
+    if text:
+        pb.setString_forType_(text, NSPasteboardTypeString)

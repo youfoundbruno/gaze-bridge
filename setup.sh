@@ -1,0 +1,20 @@
+#!/bin/zsh
+# One-time setup: Python environment + MediaPipe face model.
+set -e
+cd "$(dirname "$0")"
+if [[ ! -x .venv/bin/python ]]; then
+  uv venv --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 .venv 2>/dev/null || uv venv .venv
+  uv pip install --python .venv/bin/python -r requirements.txt
+fi
+mkdir -p models
+if [[ ! -f models/face_landmarker.task ]]; then
+  echo "Downloading MediaPipe face landmarker model (~3.7 MB, Google, Apache-2.0)…"
+  curl -fL -o models/face_landmarker.task \
+    https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+fi
+if [[ ! -f models/hand_landmarker.task ]]; then
+  echo "Downloading the hand model (air writing and gestures)…"
+  curl -fL -o models/hand_landmarker.task \
+    https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+fi
+echo "Ready. Start the tracker with:  .venv/bin/python -m gazebridge.tracker"

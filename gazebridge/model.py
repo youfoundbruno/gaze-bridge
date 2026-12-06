@@ -1,0 +1,539 @@
+"""Gaze features, regression model, smoothing and fixation detection.
+
+Pure numpy, no camera or macOS dependencies, so it can be tested on its own.
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+# MediaPipe FaceLandmarker (478 landmarks incl. irises).
+# "Right"/"left" are the subject's own eyes.
+RIGHT_EYE = dict(outer=33, inner=133, top=159, bottom=145, iris=468)
+LEFT_EYE = dict(outer=263, inner=362, top=386, bottom=374, iris=473)
+
+BLEND_NAMES = [
+    "eyeLookDownLeft", "eyeLookDownRight", "eyeLookInLeft", "eyeLookInRight",
+    "eyeLookOutLeft", "eyeLookOutRight", "eyeLookUpLeft", "eyeLookUpRight",
+    "eyeBlinkLeft", "eyeBlinkRight",
+]
+
+
+BASE_DIM = 35
+
+
+def extend_features(v):
+    """Geometry-motivated terms that let the model handle a moving head.
+
+    Where your gaze lands on screen is roughly
+        eye position + distance x tan(head angle + eye-in-head angle)
+    so the effect of an eye or head rotation on the screen point scales with your
+    distance to the camera (tz), and moving sideways (tx, ty) shifts it directly.
+    The terms are computed from the 35 base features, so older calibrations still load."""
+    v = np.asarray(v, dtype=float)
+    if v.shape[-1] != BASE_DIM:
+        v = v[..., :BASE_DIM]
+    hx, vy, bh, bv, yaw, pitch = (v[..., i] for i in range(6))
+    tx, ty, dist = v[..., 32], v[..., 33], np.abs(v[..., 34])
+    extra = np.stack([dist * yaw, dist * pitch, dist * bh, dist * bv, dist * hx, dist * vy,
+                      tx * dist, ty * dist], axis=-1)
+    return np.concatenate([v, extra], axis=-1)
+
+
+@dataclass
+class Sample:
+    """One camera frame turned into gaze features."""
+    t: float
+    vec: np.ndarray          # feature vector fed to the model
+    blink: float             # 0..1, max of both eyes
+    yaw: float
+    pitch: float
+    iris_px: list            # [(x, y), (x, y)] in camera pixels, for the preview
+
+
+def _eye(lm, idx, W, H):
+    p = lambda i: np.array([lm[i].x * W, lm[i].y * H, lm[i].z * W])
+    o, n, top, bot, ir = p(idx["outer"]), p(idx["inner"]), p(idx["top"]), p(idx["bottom"]), p(idx["iris"])
+    axis = n - o
+    w = np.linalg.norm(axis) + 1e-9
+    ax = axis / w
+    rel = ir - (o + n) / 2
+    up = top - bot
+    up = up - up.dot(ax) * ax
+    up = up / (np.linalg.norm(up) + 1e-9)
+    return rel.dot(ax) / w, rel.dot(up) / w, (ir[0], ir[1])
+
+
+def head_pose(matrix) -> tuple[float, float, float, float, float, float]:
+    M = np.asarray(matrix, dtype=float).reshape(4, 4)
+    R = M[:3, :3]
+    pitch = math.atan2(R[2, 1], R[2, 2])
+    yaw = math.asin(max(-1.0, min(1.0, -R[2, 0])))
+    roll = math.atan2(R[1, 0], R[0, 0])
+    tx, ty, tz = M[:3, 3]
+    return yaw, pitch, roll, tx, ty, tz
+
+
+def features(landmarks, blendshapes, matrix, W, H, t=None) -> Sample:
+    """landmarks: list of NormalizedLandmark; blendshapes: list of Category; matrix: 4x4."""
+    uR, vR, irR = _eye(landmarks, RIGHT_EYE, W, H)
+    uL, vL, irL = _eye(landmarks, LEFT_EYE, W, H)
+    b = {c.category_name: c.score for c in blendshapes} if blendshapes else {}
+    g = lambda k: b.get(k, 0.0)
+    bh = (g("eyeLookOutLeft") + g("eyeLookInRight") - g("eyeLookInLeft") - g("eyeLookOutRight")) / 2
+    bv = (g("eyeLookUpLeft") + g("eyeLookUpRight") - g("eyeLookDownLeft") - g("eyeLookDownRight")) / 2
+    yaw, pitch, roll, tx, ty, tz = head_pose(matrix) if matrix is not None else (0, 0, 0, 0, 0, 0)
+
+    hx, vy = uR - uL, vR + vL
+    core = [hx, vy, bh, bv, yaw, pitch]
+    quad = [core[i] * core[j] for i in range(len(core)) for j in range(i, len(core))]
+    vec = extend_features(np.array(core + quad + [uR, uL, vR, vL, roll, tx / 10, ty / 10, tz / 10], dtype=float))
+    return Sample(
+        t=t if t is not None else time.time(), vec=vec,
+        blink=max(g("eyeBlinkLeft"), g("eyeBlinkRight")),
+        yaw=yaw, pitch=pitch, iris_px=[irR, irL],
+    )
+
+
+class GazeModel:
+    """Weighted ridge regression from features to global screen points."""
+
+    def __init__(self, alpha: float = 1.0):
+        self.alpha = alpha
+        self.mu = self.sd = self.beta = None
+        self.bias = np.zeros(2)      # one-dot "recenter" correction
+
+    @property
+    def ready(self) -> bool:
+        return self.beta is not None
+
+    def fit(self, X, Y, w=None):
+        X, Y = np.asarray(X, float), np.asarray(Y, float)
+        w = np.ones(len(X)) if w is None else np.asarray(w, float)
+        self.mu = (X * w[:, None]).sum(0) / w.sum()
+        self.sd = np.sqrt(((X - self.mu) ** 2 * w[:, None]).sum(0) / w.sum()) + 1e-6
+        Z = np.hstack([(X - self.mu) / self.sd, np.ones((len(X), 1))])
+        reg = self.alpha * np.eye(Z.shape[1])
+        reg[-1, -1] = 0  # don't shrink the intercept
+        A = Z.T @ (Z * w[:, None]) + reg
+        self.beta = np.linalg.solve(A, Z.T @ (Y * w[:, None]))
+        self.bias = np.zeros(2)
+        return self
+
+    def predict(self, x) -> np.ndarray:
+        z = np.append((np.asarray(x, float) - self.mu) / self.sd, 1.0)
+        return z @ self.beta + self.bias
+
+    def to_dict(self):
+        return dict(alpha=self.alpha, mu=self.mu, sd=self.sd, beta=self.beta, bias=self.bias)
+
+    @classmethod
+    def from_dict(cls, d):
+        m = cls(float(d["alpha"]))
+        m.mu, m.sd, m.beta, m.bias = (np.asarray(d[k], float) for k in ("mu", "sd", "beta", "bias"))
+        return m
+
+
+def leave_one_point_out_error(X, Y, groups, alpha=1.0) -> float:
+    """Mean error (in points) when each calibration dot is predicted by a model fit without it."""
+    X, Y, groups = np.asarray(X), np.asarray(Y), np.asarray(groups)
+    errs = []
+    for g in np.unique(groups):
+        tr, te = groups != g, groups == g
+        if tr.sum() < 10 or te.sum() == 0:
+            continue
+        m = GazeModel(alpha).fit(X[tr], Y[tr])
+        pred = np.array([m.predict(x) for x in X[te]]).mean(0)
+        errs.append(np.linalg.norm(pred - Y[te][0]))
+    return float(np.mean(errs)) if errs else float("nan")
+
+
+class OneEuro:
+    """One Euro filter (Casiez et al.): smooth when still, responsive when moving."""
+
+    def __init__(self, min_cutoff=0.8, beta=0.004, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.x = self.dx = self.t = None
+
+    @staticmethod
+    def _a(cutoff, dt):
+        r = 2 * math.pi * cutoff * dt
+        return r / (r + 1)
+
+    def __call__(self, x, t):
+        x = np.asarray(x, float)
+        if self.x is None:
+            self.x, self.dx, self.t = x, np.zeros_like(x), t
+            return x
+        dt = max(t - self.t, 1e-3)
+        dx = (x - self.x) / dt
+        self.dx = self.dx + self._a(self.d_cutoff, dt) * (dx - self.dx)
+        cutoff = self.min_cutoff + self.beta * np.linalg.norm(self.dx)
+        self.x = self.x + self._a(cutoff, dt) * (x - self.x)
+        self.t = t
+        return self.x
+
+
+@dataclass
+class Fixation:
+    id: int
+    t_start: float
+    t_end: float
+    x: float
+    y: float
+    n: int = 1
+    committed: bool = False
+    info: dict = field(default_factory=dict)   # filled in by the accessibility lookup
+    crop: str | None = None
+    pinned: bool = False
+    level: str = "element"          # how precise the gaze was: element / window / screen
+    radius: float | None = None     # estimated gaze uncertainty (pt)
+
+    @property
+    def duration(self) -> float:
+        return self.t_end - self.t_start
+
+    def to_json(self) -> dict:
+        return dict(
+            id=self.id, x=round(self.x), y=round(self.y),
+            t_start=round(self.t_start, 2), t_end=round(self.t_end, 2),
+            duration_ms=round(self.duration * 1000), pinned=self.pinned,
+            crop=self.crop, gaze_level=self.level,
+            gaze_radius_pt=round(self.radius) if self.radius else None, **self.info,
+        )
+
+
+class FixationDetector:
+    """Dispersion-style detector: points within `radius` of the running centroid extend
+    the current fixation; it becomes a real (committed) fixation after `min_ms`."""
+
+    def __init__(self, radius=110.0, min_ms=280, max_gap_ms=250):
+        self.radius, self.min_s, self.max_gap = radius, min_ms / 1000, max_gap_ms / 1000
+        self.cur: Fixation | None = None
+        self._next_id = 1
+
+    def update(self, x, y, t):
+        """Returns (fixation, event) where event is None, 'commit' or 'extend'."""
+        c = self.cur
+        if c and t - c.t_end <= self.max_gap and math.hypot(x - c.x, y - c.y) <= self.radius:
+            c.n += 1
+            k = 1.0 / min(c.n, 30)   # running mean that slowly forgets the start
+            c.x += (x - c.x) * k
+            c.y += (y - c.y) * k
+            c.t_end = t
+            if not c.committed and c.duration >= self.min_s:
+                c.committed = True
+                return c, "commit"
+            return c, "extend" if c.committed else None
+        self.cur = Fixation(self._next_id, t, t, x, y)
+        self._next_id += 1
+        return self.cur, None
+
+
+# ---------------------------------------------------------------------------------
+# Two-stage model: head pose picks the screen, then a per-screen eyes+head model
+# finds the point on it.
+
+# Indices into the feature vector built by features():
+#   0..5 core (hx, vy, bh, bv, yaw, pitch), 6..26 quadratic terms of core,
+#   27..30 raw eye uR uL vR vL, 31 roll, 32..34 head translation tx ty tz (cm/10)
+HEAD_IDX = [4, 5, 32, 33, 34]          # yaw, pitch, tx, ty, tz — "where is my face pointing"
+GEO = list(range(35, 43))
+CANDIDATE_SUBSETS = {
+    "geometric": [2, 3, 4, 5, 32, 33, 34] + GEO,
+    "geometric+eyes": [0, 1, 2, 3, 4, 5, 27, 28, 29, 30, 32, 33, 34] + GEO,
+    "geometric+all": list(range(43)),
+    "core": list(range(6)),
+    "blend+head": [2, 3, 4, 5],
+    "core+quad": list(range(27)),
+    "all": list(range(35)),
+    "eyes+blend+head": [2, 3, 4, 5, 27, 28, 29, 30, 32, 33, 34],
+}
+CANDIDATE_ALPHAS = (1.0, 10.0, 100.0)
+
+
+class ScreenClassifier:
+    """Nearest centroid on head pose, with hysteresis so it doesn't flicker
+    between screens when your head is half-way."""
+
+    def __init__(self, switch_ratio=0.75):
+        self.ids, self.centroids, self.scale = [], None, None
+        self.switch_ratio = switch_ratio
+        self.current = None
+
+    def fit(self, X, D):
+        X, D = np.asarray(X, float)[:, HEAD_IDX], np.asarray(D)
+        self.ids = sorted(set(D.tolist()))
+        self.centroids = np.array([np.median(X[D == i], axis=0) for i in self.ids])
+        within = np.concatenate([X[D == i] - c for i, c in zip(self.ids, self.centroids)])
+        self.scale = within.std(0) + 1e-3
+        return self
+
+    def distances(self, x):
+        h = (np.asarray(x, float)[HEAD_IDX] - self.centroids) / self.scale
+        return np.sqrt((h ** 2).sum(1))
+
+    def margin(self, x) -> float:
+        """best distance / second-best distance: near 0 = clearly one screen, near 1 = in between."""
+        if len(self.ids) < 2:
+            return 0.0
+        dist = np.sort(self.distances(x))
+        return float(dist[0] / (dist[1] + 1e-9))
+
+    def classify(self, x, sticky=True):
+        if len(self.ids) == 1:
+            return self.ids[0]
+        dist = self.distances(x)
+        best = int(np.argmin(dist))
+        if sticky and self.current in self.ids:
+            cur = self.ids.index(self.current)
+            if best != cur and dist[best] > self.switch_ratio * dist[cur]:
+                best = cur
+        if sticky:
+            self.current = self.ids[best]
+        return self.ids[best]
+
+
+class ScreenModel:
+    def __init__(self, idx, alpha, display_id):
+        self.idx, self.alpha, self.display_id = idx, alpha, display_id
+        self.model = GazeModel(alpha)
+        self.error = None
+
+    def fit(self, X, Y, w=None):
+        self.model.fit(np.asarray(X)[:, self.idx], Y, w)
+        return self
+
+    def predict(self, x):
+        return self.model.predict(np.asarray(x)[self.idx])
+
+
+class MultiScreenModel:
+    """Stage 1: ScreenClassifier on head pose. Stage 2: per-screen regression whose
+    feature subset and regularisation are chosen by leave-one-dot-out error."""
+
+    def __init__(self):
+        self.classifier = ScreenClassifier()
+        self.screens: dict[int, ScreenModel] = {}
+        self.last_screen = None
+
+    @property
+    def ready(self):
+        return bool(self.screens)
+
+    def fit(self, X, Y, G, D, w=None, choose=True, clean=True):
+        X, Y, G, D = (np.asarray(a) for a in (X, Y, G, D))
+        if X.shape[1] != BASE_DIM + 8:
+            X = extend_features(X)
+        w = np.ones(len(X)) if w is None else np.asarray(w, float)
+        old = self.screens
+        # Head positions seen during calibration, to warn when you leave that range.
+        h = X[:, [32, 33, 34]]
+        self.head_lo, self.head_hi = np.percentile(h, 2, axis=0), np.percentile(h, 98, axis=0)
+        self.screens = {}
+        for d in sorted(set(D.tolist())):
+            m = D == d
+            if m.sum() < 15:
+                continue
+            if choose or d not in old:
+                best = None
+                for name, idx in CANDIDATE_SUBSETS.items():
+                    for a in CANDIDATE_ALPHAS:
+                        # only explicit dots (G >= 0) are used to score
+                        e = leave_one_point_out_error(X[m & (G >= 0)][:, idx], Y[m & (G >= 0)],
+                                                      G[m & (G >= 0)], a)
+                        if np.isfinite(e) and (best is None or e < best[0]):
+                            best = (e, name, idx, a)
+                if best is None:
+                    best = (float("nan"), "core", CANDIDATE_SUBSETS["core"], 10.0)
+                sm = ScreenModel(best[2], best[3], d)
+                sm.error, sm.subset = best[0], best[1]
+            else:
+                sm = ScreenModel(old[d].idx, old[d].alpha, d)
+                sm.error, sm.subset = old[d].error, getattr(old[d], "subset", "?")
+            sm.fit(X[m], Y[m], w[m])
+            if d in old and not choose:
+                sm.model.bias = old[d].model.bias.copy()
+            self.screens[d] = sm
+        keep = np.isin(D, list(self.screens))
+        self.classifier.fit(X[keep], D[keep])
+        # Typical head position/angle per screen, for confidence and "move back" hints.
+        self.head_ref = {int(d): dict(t=np.median(X[D == d][:, [32, 33, 34]], axis=0) * 10,
+                                      yaw=float(np.degrees(np.median(X[D == d][:, 4]))),
+                                      pitch=float(np.degrees(np.median(X[D == d][:, 5]))))
+                         for d in self.screens}
+        if clean and len(self.screens) > 1:
+            # Drop calibration dots recorded before the head had turned to that screen
+            # (head pose says "other screen"), then fit again without them.
+            bad = []
+            for g in np.unique(G[G >= 0]):
+                m = G == g
+                picks = [self.classifier.classify(x, sticky=False) for x in X[m]]
+                if np.mean(np.array(picks) == D[m][0]) < 0.5:
+                    bad.append(int(g))
+            if bad:
+                self.dropped_dots = bad
+                keep = ~np.isin(G, bad)
+                return self.fit(X[keep], Y[keep], G[keep], D[keep], w[keep], choose, clean=False)
+        self.dropped_dots = getattr(self, "dropped_dots", []) if not clean else []
+        return self
+
+    def predict(self, x, sticky=True):
+        d = self.classifier.classify(x, sticky)
+        self.last_screen = d
+        return self.screens[d].predict(x), d
+
+    def head_outside(self, x, margin=0.6):
+        """How far (in cm) the head is outside the calibrated position range; 0 if inside."""
+        if getattr(self, "head_lo", None) is None:
+            return 0.0
+        h = np.asarray(x)[[32, 33, 34]]
+        out = np.maximum(self.head_lo - margin - h, 0) + np.maximum(h - self.head_hi - margin, 0)
+        return float(np.linalg.norm(out) * 10)
+
+    def set_bias(self, d, target, x):
+        sm = self.screens[d]
+        sm.model.bias = np.zeros(2)
+        sm.model.bias = np.asarray(target, float) - sm.predict(x)
+
+    def errors(self):
+        return {d: (round(float(s.error), 1), s.subset, s.alpha) for d, s in self.screens.items()}
+
+    def screen_accuracy(self, X, D):
+        """How often head pose alone picks the right screen (non-sticky)."""
+        hits = [self.classifier.classify(x, sticky=False) == d for x, d in zip(X, D)]
+        return float(np.mean(hits))
+
+
+class HeadRefine:
+    """Eyes for the coarse jump, head for the fine position.
+
+    While your eyes stay roughly in the same area, the pointer is anchored there and
+    small head rotations move it (like macOS Head Pointer) — eye-tracker noise is
+    ignored. A clear, sustained eye movement elsewhere re-anchors it. The anchor
+    also drifts slowly toward the eye estimate so it can't wander off.
+
+    The head->screen gain (points per radian, with sign) is learned online from how
+    the eye estimate moves when your head turns."""
+
+    def __init__(self, jump=170.0, frames=4, gain=1.0, follow=0.02,
+                 kx=-1800.0, ky=-1500.0, kmin=600.0, kmax=4000.0):
+        self.jump, self.frames, self.gain, self.follow = jump, frames, gain, follow
+        self.kx, self.ky, self.kmin, self.kmax = kx, ky, kmin, kmax
+        self.anchor = self.head0 = self.prev = None
+        self.far = 0
+        self.sxy = np.zeros(2)
+        self.sxx = np.zeros(2)
+
+    def _learn(self, g, head):
+        if self.prev is not None:
+            dg = np.asarray(g) - self.prev[0]
+            dh = np.asarray(head) - self.prev[1]
+            self.sxy = self.sxy * 0.997 + dg * dh
+            self.sxx = self.sxx * 0.997 + dh * dh
+            for i in (0, 1):
+                if self.sxx[i] > 0.004:     # enough head movement seen to trust the estimate
+                    k = self.sxy[i] / self.sxx[i]
+                    k = math.copysign(min(max(abs(k), self.kmin), self.kmax), k)
+                    if i == 0:
+                        self.kx = k
+                    else:
+                        self.ky = k
+        self.prev = (np.asarray(g, float), np.asarray(head, float))
+
+    def reset(self):
+        self.anchor = None
+
+    def update(self, g, yaw, pitch):
+        head = (yaw, pitch)
+        self._learn(g, head)
+        g = np.asarray(g, float)
+        if self.anchor is None:
+            self.anchor, self.head0 = g.copy(), np.asarray(head, float)
+            return g
+        d = np.asarray(head) - self.head0
+        pos = self.anchor + self.gain * np.array([self.kx * d[0], self.ky * d[1]])
+        if np.hypot(*(g - pos)) > self.jump:
+            self.far += 1
+            if self.far >= self.frames:          # you looked somewhere else: jump there
+                self.anchor, self.head0, self.far = g.copy(), np.asarray(head, float), 0
+                return g
+        else:
+            self.far = 0
+            self.anchor += self.follow * (g - pos)
+        return pos
+
+
+class HeadPointer:
+    """Head-only pointer. Your head picks the screen; the pointer starts in its
+    centre once your head settles; then small head turns move it, with an
+    acceleration curve (tiny turns = precise, bigger turns = faster).
+
+    Pushing past a screen edge slides the neutral angle with you (like a mouse
+    hitting the edge), so drift corrects itself; recenter() puts it back in the
+    middle using your current head angle as the new neutral."""
+
+    def __init__(self, gain=1.0, expo=1.35, deadzone_deg=0.25, range_x_deg=8.0, range_y_deg=5.0,
+                 sign_x=-1.0, sign_y=1.0):
+        self.gain, self.expo, self.dz = gain, expo, deadzone_deg
+        self.rx, self.ry = range_x_deg, range_y_deg
+        self.sx, self.sy = sign_x, sign_y
+        self.filter = OneEuro(min_cutoff=1.2, beta=0.4)   # on angles (degrees)
+        self.neutral = None
+        self.screen = None
+        self.settling_since = None
+        self.prev = None
+        self.pos = None
+
+    def recenter(self):
+        self.neutral = None
+        self.settling_since = None
+
+    def _curve(self, deg, rng):
+        """degrees from neutral -> fraction of half-screen (-1..1, can exceed)."""
+        a = max(abs(deg) - self.dz, 0.0)
+        frac = (a / rng) ** self.expo * self.gain
+        return math.copysign(frac, deg)
+
+    def update(self, yaw, pitch, d, t):
+        ang = self.filter(np.degrees([yaw, pitch]), t)
+        cx, cy = d["x"] + d["w"] / 2, d["y"] + d["h"] / 2
+        if self.screen != d["id"]:
+            self.screen, self.neutral, self.settling_since = d["id"], None, None
+        speed = 0.0
+        if self.prev is not None:
+            dt = max(t - self.prev[1], 1e-3)
+            speed = float(np.hypot(*(ang - self.prev[0]))) / dt   # deg/s
+        self.prev = (ang, t)
+
+        if self.neutral is None:
+            # wait for the head to stop turning, then take this as "centre"
+            if speed < 12:
+                self.settling_since = self.settling_since or t
+                if t - self.settling_since > 0.25:
+                    self.neutral = ang.copy()
+            else:
+                self.settling_since = None
+            self.pos = (cx, cy)
+            return self.pos
+
+        dv = ang - self.neutral
+        x = cx + self.sx * self._curve(dv[0], self.rx) * d["w"] / 2
+        y = cy + self.sy * self._curve(dv[1], self.ry) * d["h"] / 2
+        # edge slip: if pushed past an edge, move neutral so the pointer sits on the edge
+        lo_x, hi_x, lo_y, hi_y = d["x"] + 2, d["x"] + d["w"] - 3, d["y"] + 2, d["y"] + d["h"] - 3
+        if not (lo_x <= x <= hi_x):
+            x = min(max(x, lo_x), hi_x)
+            self.neutral[0] = ang[0] - self._inverse(self.sx * (x - cx) / (d["w"] / 2), self.rx)
+        if not (lo_y <= y <= hi_y):
+            y = min(max(y, lo_y), hi_y)
+            self.neutral[1] = ang[1] - self._inverse(self.sy * (y - cy) / (d["h"] / 2), self.ry)
+        self.pos = (float(x), float(y))
+        return self.pos
+
+    def _inverse(self, frac, rng):
+        a = (abs(frac) / self.gain) ** (1 / self.expo) * rng + self.dz
+        return math.copysign(a, frac)

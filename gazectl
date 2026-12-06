@@ -1,0 +1,11 @@
+#!/bin/zsh
+# Tiny CLI for the running tracker. Usage: ./gazectl status|target|pin|calibrate|recenter|cursor [mode]|scroll [0|1]|overlay|history [seconds]
+port=${GAZE_BRIDGE_PORT:-47800}
+cmd=${1:-status}
+case $cmd in
+  cursor)  q="/cursor${2:+?mode=$2}";;
+  scroll)  q="/scroll${2:+?on=$2}";;
+  history) q="/fixations?seconds=${2:-60}";;
+  *)       q="/$cmd";;
+esac
+curl -s "http://127.0.0.1:$port$q" | /usr/bin/python3 -m json.tool --no-ensure-ascii

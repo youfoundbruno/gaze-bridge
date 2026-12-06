@@ -1,0 +1,1298 @@
+"""Native macOS interface for Gaze Bridge: menu bar item, Liquid Glass HUD pills,
+full-screen calibration, camera panel and the onboarding window.
+
+Everything here runs on the main thread (called from the Tk loop in tracker.py)."""
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import objc
+import Quartz as Q
+from AppKit import (
+    NSApp, NSApplication, NSBackingStoreBuffered, NSBitmapImageRep, NSColor, NSFont,
+    NSImage, NSImageSymbolConfiguration, NSImageView, NSLocale, NSMakeRect, NSMenu,
+    NSMenuItem, NSPanel, NSProgressIndicator, NSScreen, NSStatusBar, NSTextField,
+    NSView, NSVisualEffectView, NSWindow, NSAnimationContext, NSFontWeightSemibold,
+    NSFontWeightRegular, NSFontWeightBold, NSFontWeightMedium,
+)
+from Foundation import NSObject, NSData, NSURL
+
+try:
+    from AppKit import NSGlassEffectView
+except ImportError:          # older macOS: fall back to the classic blur
+    NSGlassEffectView = None
+
+PANEL_NONACTIVATING = 1 << 7
+BORDERLESS = 0
+LEVEL_HUD = 1002
+# 0 = hidden from screenshots/screen sharing (default); GAZE_GLOW_SHAREABLE=1 to capture them
+SHARING = 1 if os.environ.get("GAZE_GLOW_SHAREABLE") else 0
+APP_PATH = os.environ.get("GAZE_BRIDGE_APP")      # set when running as Gaze Bridge.app
+LOGIN_PLIST = os.path.expanduser("~/Library/LaunchAgents/app.gazebridge.login.plist")
+
+
+def login_enabled():
+    return os.path.exists(LOGIN_PLIST)
+
+
+def set_login(on):
+    """Open Gaze Bridge.app when you log in (a per-user LaunchAgent)."""
+    import plistlib
+    if on and APP_PATH:
+        os.makedirs(os.path.dirname(LOGIN_PLIST), exist_ok=True)
+        with open(LOGIN_PLIST, "wb") as f:
+            plistlib.dump({"Label": "app.gazebridge.login", "RunAtLoad": True,
+                           "ProgramArguments": ["/usr/bin/open", "-a", APP_PATH]}, f)
+    elif not on and os.path.exists(LOGIN_PLIST):
+        os.remove(LOGIN_PLIST)
+
+
+_SHARED = []          # every overlay window, so Demo Mode can switch them all at once
+
+
+def share(w):
+    """Register an overlay window: hidden from screen recordings unless Demo Mode is on."""
+    w.setSharingType_(SHARING)
+    _SHARED.append(w)
+
+
+def set_demo(on):
+    """Demo Mode: glow, wand, hints, camera and every other overlay appear in screenshots,
+    screen recordings and screen sharing (normally they're only on your screen)."""
+    global SHARING
+    SHARING = 1 if on else 0
+    for w in _SHARED:
+        try:
+            w.setSharingType_(SHARING)
+        except Exception:
+            pass
+
+
+# ============================================================== strings
+def ui_language() -> str:
+    env = os.environ.get("GAZE_BRIDGE_LANG")
+    if env:
+        return env
+    for lang in NSLocale.preferredLanguages():
+        if str(lang).startswith("pt"):
+            return "pt"
+        if str(lang).startswith("en"):
+            return "en"
+    return "en"
+
+
+S = {
+    "en": dict(
+        listening="Listening", listening_claude="Release ⌥ to send to Claude",
+        listening_cmd="Say a command — release ⌘ when done",
+        transcribing="Transcribing", transcribing_sub="On this Mac, privately",
+        sent="Sent to Claude", pasted="Ready in Claude — review and send",
+        nothing="Nothing sent", nothing_sub="I didn't hear anything",
+        cancelled="Cancelled", done="Done", not_understood="Didn't catch that",
+        imprecise_el="Not precise enough for an element", imprecise_win="Not precise enough for a window",
+        imprecise_sub="Look a bit closer, or sit where you calibrated",
+        mic_error="Microphone unavailable", error="Something went wrong", error_sub="Details are in the log",
+        closer="Come a little closer", closer_sub="Precision is best at your calibrated distance",
+        back="Sit back a little", back_sub="You're closer than when you calibrated",
+        usual="Back to your usual spot", usual_sub="Your head drifted from where you calibrated",
+        to_claude="Claude", command="Command",
+        m_following="Following your gaze", m_paused="Paused", m_screen="Screen", m_precision="Precision",
+        lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
+        m_talk="Hold right ⌥ to talk to Claude", m_cmd="Hold right ⌘ for a command",
+        m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Position Hints", m_cursor="Pointer Follows Gaze",
+        m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…",
+        m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
+        m_camera="Show Camera", m_howto="How Gaze Bridge Works…", m_pause="Pause Tracking",
+        m_quit="Quit Gaze Bridge",
+        cal_title="Calibration", cal_intro="Keep your eyes on each dot until it fades.",
+        cal_intro2="Follow the small hint under each dot with your head.   Esc cancels.",
+        cal_recenter="Look at the dot", cal_switch="Now this screen",
+        cal_switch_sub="Turn to it the way you normally would",
+        cal_done="Calibrated", cal_failed="Calibration didn't work",
+        cal_failed_sub="Make sure your face is visible and well lit",
+        hints=["sit as usual", "lean a little left", "lean a little right", "sit a bit closer",
+               "sit back a bit", "head a little higher", "head a little lower", "sit as usual",
+               "lean left and closer", "lean right and back", "turn head slightly left",
+               "turn head slightly right", "sit as usual"],
+        camera="Camera",
+        write_title="Write in the air", write_sub="Pinch to draw  ·  release ⇧ to type it",
+        reading="Reading your handwriting", typed="Typed", ink_empty="Nothing written",
+        ink_empty_sub="Pinch thumb and index finger to put the pen down",
+        ink_unreadable="Couldn't read that", ink_unreadable_sub="Try bigger letters, one word at a time",
+        phone="On your iPhone's clipboard", phone_sub="Paste it on your phone",
+        phone_nothing="Nothing to copy yet", phone_nothing_sub="Look at something on the Mac first",
+        gestures_on="Hand gestures on", gestures_sub="Point = wand  ·  pinch = click  ·  ✌️ = scroll  ·  palm = pause  ·  👍 = Return",
+        gestures_off="Hand gestures off", phone_on="Phone glance on",
+        phone_on_sub="Look down at your phone to copy what you were reading",
+        phone_off="Phone glance off", needs_cal="Calibrate first",
+        paused="Paused", paused_sub="Show your open palm again to resume", resumed="Tracking again",
+        clicked="Clicked", no_hands="Hand tracking unavailable",
+        m_write="Hold right ⇧ to write in the air", m_gestures="Hand Gestures",
+        m_phone="Glance at Phone to Copy", m_lab="Experiments",
+        m_desk="Show Desk View", desk_view="Desk View",
+        demo_on="Demo Mode on", demo_on_sub="The glow, wand, hints and camera now show in recordings",
+        demo_off="Demo Mode off", demo_off_sub="Overlays are only on your screen again",
+        desk_none="No Desk View camera", desk_none_sub="Use your iPhone as the Mac's webcam (Continuity Camera)",
+        m_guide="Gesture Guide", m_coach="Show Hand Guide",
+        pose_wand="Wand", pose_grab="Dragging", pose_press="Click… hold 1 s to drag", pose_pinch="Pinch", pose_palm="Open palm", pose_vee="Two fingers",
+        pose_point="Pointing", pose_fist="Fist", pose_hand="Hand", pose_none="Hand",
+        hand_none="Hand not in view", hand_ok="Tracking well",
+        hint_raise="Raise your hand in front of the camera", hint_right="Move your hand a little right",
+        hint_left="Move your hand a little left", hint_lower="Lower your hand a little",
+        hint_higher="Raise your hand a little", hint_closer="Bring your hand closer to the camera",
+        hint_further="Move your hand back a little", hint_whole="Show your whole hand, palm to the camera",
+        hint_away_face="Keep your hand away from your face",
+        g_point="☝️  Point — wand: the pointer follows your hand",
+        g_drag="🤏  Wand + quick pinch — click  ·  hold 1 s, move, release — drag",
+        g_tap="🤏  Quick pinch — click what your eyes selected",
+        g_palm="✋  Open palm, hold 1 s — pause / resume",
+        g_thumb="👍  Thumbs up — Return",
+        g_vee="✌️  Two fingers up or down — scroll",
+        g_swipe="✋  Fast sideways swipe — next / previous desktop",
+        g_drop="📲  Drag onto “Send to iPhone” — AirDrop",
+        g_write="✍️  Hold right ⇧ and pinch — write in the air",
+        drop_title="Send to iPhone", drop_sub="Drop here · AirDrop",
+        airdrop="AirDrop", airdrop_sub="Pick your iPhone", airdrop_fail="AirDrop isn't available",
+        m_airdrop="Show iPhone Drop Spot",
+        wand_on="Wand", wand_sub="Point to move  ·  quick pinch = click  ·  hold 1 s = drag", wand_off="Wand off",
+        m_iphone="iPhone", m_open_iphone="Open iPhone Mirroring", m_touch="Touch iPhone in the Air",
+        m_phone_mirror="Glance at Phone Opens Mirroring",
+        mirroring="iPhone Mirroring", mirroring_sub="Your iPhone, on the Mac",
+        touch_on="Air touch on your iPhone", touch_sub="Pinch to tap  ·  pinch and move to swipe",
+        touch_off="Air touch off", mirror_glance_on="Glance opens iPhone Mirroring",
+        mirror_glance_sub="Look down at your phone to bring it up here",
+        mirror_glance_off="Glance won't open Mirroring",
+    ),
+    "pt": dict(
+        listening="A ouvir", listening_claude="Solte o ⌥ para enviar ao Claude",
+        listening_cmd="Diga um comando — solte o ⌘ no fim",
+        transcribing="A transcrever", transcribing_sub="Neste Mac, em privado",
+        sent="Enviado ao Claude", pasted="Pronto no Claude — reveja e envie",
+        nothing="Nada enviado", nothing_sub="Não ouvi nada",
+        cancelled="Cancelado", done="Feito", not_understood="Não percebi",
+        imprecise_el="Sem precisão para um elemento", imprecise_win="Sem precisão para uma janela",
+        imprecise_sub="Olhe mais de perto ou sente-se onde calibrou",
+        mic_error="Microfone indisponível", error="Algo correu mal", error_sub="Os detalhes estão no registo",
+        closer="Aproxime-se um pouco", closer_sub="A precisão é melhor à distância da calibração",
+        back="Afaste-se um pouco", back_sub="Está mais perto do que na calibração",
+        usual="Volte à posição habitual", usual_sub="A cabeça afastou-se de onde calibrou",
+        to_claude="Claude", command="Comando",
+        m_following="A seguir o olhar", m_paused="Em pausa", m_screen="Ecrã", m_precision="Precisão",
+        lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
+        m_talk="Mantenha ⌥ direito para falar com o Claude", m_cmd="Mantenha ⌘ direito para um comando",
+        m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Dicas de posição", m_cursor="Ponteiro segue o olhar",
+        m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…",
+        m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
+        m_camera="Mostrar câmara", m_howto="Como funciona o Gaze Bridge…", m_pause="Pausar",
+        m_quit="Sair do Gaze Bridge",
+        cal_title="Calibração", cal_intro="Mantenha os olhos em cada ponto até desaparecer.",
+        cal_intro2="Siga com a cabeça a pequena dica por baixo de cada ponto.   Esc cancela.",
+        cal_recenter="Olhe para o ponto", cal_switch="Agora este ecrã",
+        cal_switch_sub="Vire-se para ele como faria normalmente",
+        cal_done="Calibrado", cal_failed="A calibração não resultou",
+        cal_failed_sub="Confirme que a cara está visível e bem iluminada",
+        hints=["sente-se como habitualmente", "incline-se um pouco para a esquerda",
+               "incline-se um pouco para a direita", "aproxime-se um pouco", "recue um pouco",
+               "cabeça um pouco mais acima", "cabeça um pouco mais abaixo", "sente-se como habitualmente",
+               "esquerda e mais perto", "direita e mais atrás", "vire a cabeça um pouco à esquerda",
+               "vire a cabeça um pouco à direita", "sente-se como habitualmente"],
+        camera="Câmara",
+        write_title="Escreva no ar", write_sub="Junte os dedos para desenhar  ·  solte o ⇧ para escrever",
+        reading="A ler a sua letra", typed="Escrito", ink_empty="Nada escrito",
+        ink_empty_sub="Junte o polegar e o indicador para pousar a caneta",
+        ink_unreadable="Não consegui ler", ink_unreadable_sub="Letras maiores, uma palavra de cada vez",
+        phone="Na área de transferência do iPhone", phone_sub="Cole no telemóvel",
+        phone_nothing="Ainda nada para copiar", phone_nothing_sub="Olhe primeiro para algo no Mac",
+        gestures_on="Gestos com a mão ativos", gestures_sub="Apontar = varinha  ·  pinça = clicar  ·  ✌️ = deslocar  ·  palma = pausa  ·  👍 = Enter",
+        gestures_off="Gestos desativados", phone_on="Olhar para o telemóvel ativo",
+        phone_on_sub="Olhe para o telemóvel para copiar o que estava a ler",
+        phone_off="Olhar para o telemóvel desativado", needs_cal="Calibre primeiro",
+        paused="Em pausa", paused_sub="Mostre de novo a palma da mão para retomar", resumed="A seguir de novo",
+        clicked="Clicado", no_hands="Seguimento das mãos indisponível",
+        m_write="Mantenha ⇧ direito para escrever no ar", m_gestures="Gestos com a mão",
+        m_phone="Olhar para o telemóvel copia", m_lab="Experiências",
+        m_desk="Mostrar vista da secretária", desk_view="Vista da secretária",
+        demo_on="Modo demo ligado", demo_on_sub="O brilho, a varinha, as dicas e a câmara aparecem nas gravações",
+        demo_off="Modo demo desligado", demo_off_sub="As camadas voltam a aparecer só no seu ecrã",
+        desk_none="Sem câmara de vista da secretária", desk_none_sub="Use o iPhone como câmara do Mac (Câmara de Continuidade)",
+        m_guide="Guia de gestos", m_coach="Mostrar guia da mão",
+        pose_wand="Varinha", pose_grab="A arrastar", pose_press="Clique… mantenha 1 s para arrastar", pose_pinch="Pinça", pose_palm="Palma aberta", pose_vee="Dois dedos",
+        pose_point="A apontar", pose_fist="Punho", pose_hand="Mão", pose_none="Mão",
+        hand_none="Mão fora de vista", hand_ok="A seguir bem",
+        hint_raise="Levante a mão à frente da câmara", hint_right="Mova a mão um pouco para a direita",
+        hint_left="Mova a mão um pouco para a esquerda", hint_lower="Baixe um pouco a mão",
+        hint_higher="Levante um pouco a mão", hint_closer="Aproxime a mão da câmara",
+        hint_further="Afaste um pouco a mão", hint_whole="Mostre a mão inteira, palma para a câmara",
+        hint_away_face="Afaste a mão da cara",
+        g_point="☝️  Apontar — varinha: o ponteiro segue a mão",
+        g_drag="🤏  Varinha + pinça rápida — clique  ·  1 s, mover, soltar — arrastar",
+        g_tap="🤏  Pinça rápida — clicar no que os olhos selecionaram",
+        g_palm="✋  Palma aberta 1 s — pausar / retomar",
+        g_thumb="👍  Polegar para cima — Enter",
+        g_vee="✌️  Dois dedos para cima ou baixo — deslocar",
+        g_swipe="✋  Varrer rápido para o lado — secretária seguinte / anterior",
+        g_drop="📲  Arrastar para “Enviar para o iPhone” — AirDrop",
+        g_write="✍️  Manter ⇧ direito e fazer pinça — escrever no ar",
+        drop_title="Enviar para o iPhone", drop_sub="Largue aqui · AirDrop",
+        airdrop="AirDrop", airdrop_sub="Escolha o seu iPhone", airdrop_fail="AirDrop indisponível",
+        m_airdrop="Mostrar zona de envio para o iPhone",
+        wand_on="Varinha", wand_sub="Aponte para mover  ·  pinça rápida = clique  ·  1 s = arrastar", wand_off="Varinha desligada",
+        m_iphone="iPhone", m_open_iphone="Abrir Espelhamento do iPhone", m_touch="Tocar no iPhone no ar",
+        m_phone_mirror="Olhar para o telemóvel abre o espelhamento",
+        mirroring="Espelhamento do iPhone", mirroring_sub="O seu iPhone, no Mac",
+        touch_on="Toque no ar no iPhone", touch_sub="Pinça para tocar  ·  pinça e mova para deslizar",
+        touch_off="Toque no ar desligado", mirror_glance_on="Olhar abre o espelhamento",
+        mirror_glance_sub="Olhe para o telemóvel para o trazer para aqui",
+        mirror_glance_off="Olhar já não abre o espelhamento",
+    ),
+}
+
+
+def T(key):
+    return S.get(ui_language(), S["en"]).get(key, S["en"].get(key, key))
+
+
+# ============================================================== helpers
+def color(hex_color, alpha=1.0):
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    return NSColor.colorWithSRGBRed_green_blue_alpha_(r, g, b, alpha)
+
+
+def symbol(name, size=22, weight=NSFontWeightSemibold, colors=None):
+    img = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
+    if img is None:
+        img = NSImage.imageWithSystemSymbolName_accessibilityDescription_("circle", None)
+    cfg = NSImageSymbolConfiguration.configurationWithPointSize_weight_(size, weight)
+    if colors:
+        cfg = cfg.configurationByApplyingConfiguration_(
+            NSImageSymbolConfiguration.configurationWithPaletteColors_(colors))
+    return img.imageWithSymbolConfiguration_(cfg)
+
+
+def symbol_png_data_uri(name, size=64, colors=("#0a84ff",)):
+    img = symbol(name, size, NSFontWeightRegular, [color(c) for c in colors])
+    tiff = img.TIFFRepresentation()
+    rep = NSBitmapImageRep.imageRepWithData_(tiff)
+    png = rep.representationUsingType_properties_(4, {})   # NSBitmapImageFileTypePNG
+    return "data:image/png;base64," + base64.b64encode(bytes(png)).decode()
+
+
+def label(text, size, weight, col=None):
+    t = NSTextField.labelWithString_(text)
+    t.setFont_(NSFont.systemFontOfSize_weight_(size, weight))
+    t.setTextColor_(col or NSColor.labelColor())
+    t.setLineBreakMode_(4)   # truncate tail
+    return t
+
+
+def glass_view(frame, radius):
+    """A Liquid Glass capsule on macOS 26+, a HUD blur before that."""
+    if NSGlassEffectView is not None:
+        v = NSGlassEffectView.alloc().initWithFrame_(frame)
+        try:
+            v.setCornerRadius_(radius)
+        except Exception:
+            pass
+        return v, v
+    v = NSVisualEffectView.alloc().initWithFrame_(frame)
+    v.setMaterial_(13)        # HUD window
+    v.setBlendingMode_(0)     # behind window
+    v.setState_(1)            # always active
+    v.setWantsLayer_(True)
+    v.layer().setCornerRadius_(radius)
+    v.layer().setMasksToBounds_(True)
+    return v, v
+
+
+def active_display(st):
+    ds = st.displays
+    return next((d for d in ds if d["id"] == st.screen), next((d for d in ds if d["main"]), ds[0]))
+
+
+def cocoa_rect(d_main_h, x, y, w, h):
+    """global top-left (Quartz) -> Cocoa bottom-left rect"""
+    return ((x, d_main_h - y - h), (w, h))
+
+
+# ============================================================== HUD pill
+class Pill:
+    """A floating capsule like the system's own HUDs: icon, title, subtitle and an
+    optional live level meter or spinner. Never takes focus, never in screenshots."""
+
+    H = 62
+
+    def __init__(self, main_h, anchor="top"):
+        self.main_h, self.anchor = main_h, anchor
+        p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 340, self.H), BORDERLESS | PANEL_NONACTIVATING, NSBackingStoreBuffered, False)
+        p.setLevel_(LEVEL_HUD)
+        p.setOpaque_(False)
+        p.setBackgroundColor_(NSColor.clearColor())
+        p.setHasShadow_(True)
+        p.setIgnoresMouseEvents_(True)
+        p.setCollectionBehavior_(1 | 16 | 256)
+        share(p)
+        p.setHidesOnDeactivate_(False)
+        p.setFloatingPanel_(True)
+        p.setAlphaValue_(0.0)
+        self.panel = p
+
+        self.glass, content = glass_view(NSMakeRect(0, 0, 340, self.H), self.H / 2)
+        host = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 340, self.H))
+        self.icon = NSImageView.alloc().initWithFrame_(NSMakeRect(16, 15, 32, 32))
+        self.title = label("", 14, NSFontWeightSemibold)
+        self.sub = label("", 11.5, NSFontWeightRegular, NSColor.secondaryLabelColor())
+        for v in (self.icon, self.title, self.sub):
+            host.addSubview_(v)
+        self.spinner = NSProgressIndicator.alloc().initWithFrame_(NSMakeRect(0, 21, 20, 20))
+        self.spinner.setStyle_(1)          # spinning
+        self.spinner.setControlSize_(1)    # small
+        self.spinner.setDisplayedWhenStopped_(False)
+        host.addSubview_(self.spinner)
+        self.meter = NSView.alloc().initWithFrame_(NSMakeRect(0, 19, 46, 24))
+        self.meter.setWantsLayer_(True)
+        self.bars = []
+        for i in range(6):
+            b = Q.CALayer.layer()
+            b.setCornerRadius_(1.5)
+            b.setFrame_(((i * 8, 9), (4, 6)))
+            self.meter.layer().addSublayer_(b)
+            self.bars.append(b)
+        host.addSubview_(self.meter)
+        self.meter.setHidden_(True)
+        if NSGlassEffectView is not None:
+            self.glass.setContentView_(host)
+            p.setContentView_(self.glass)
+        else:
+            self.glass.addSubview_(host)
+            p.setContentView_(self.glass)
+        self.host = host
+        self.hide_at = None
+        self.visible = False
+        self.phase = 0.0
+
+    def show(self, d, icon, tint, title, subtitle="", accessory=None, hide_after=None):
+        """accessory: None | 'meter' | 'spinner'"""
+        self.icon.setImage_(symbol(icon, 24, NSFontWeightSemibold, [color(tint)]))
+        self.title.setStringValue_(title)
+        self.sub.setStringValue_(subtitle or "")
+        self.title.sizeToFit()
+        self.sub.sizeToFit()
+        text_w = max(self.title.frame().size.width, self.sub.frame().size.width)
+        acc_w = 58 if accessory == "meter" else 34 if accessory == "spinner" else 0
+        w = int(min(max(60 + text_w + acc_w + 26, 220), 560))
+        h = self.H
+        if subtitle:
+            self.title.setFrame_(NSMakeRect(58, 31, w - 58 - acc_w - 18, 19))
+            self.sub.setFrame_(NSMakeRect(58, 13, w - 58 - acc_w - 18, 16))
+            self.sub.setHidden_(False)
+        else:
+            self.title.setFrame_(NSMakeRect(58, 21, w - 58 - acc_w - 18, 20))
+            self.sub.setHidden_(True)
+        self.meter.setHidden_(accessory != "meter")
+        if accessory == "meter":
+            self.meter.setFrameOrigin_((w - 22 - 46, 19))
+            for b in self.bars:
+                b.setBackgroundColor_(color(tint, 0.9).CGColor())
+        if accessory == "spinner":
+            self.spinner.setFrameOrigin_((w - 22 - 20, 21))
+            self.spinner.startAnimation_(None)
+        else:
+            self.spinner.stopAnimation_(None)
+        self.host.setFrameSize_((w, h))
+        self.glass.setFrameSize_((w, h))
+
+        x = d["x"] + d["w"] / 2 - w / 2
+        y = d["y"] + {"top": 42, "top2": 42 + self.H + 10}.get(self.anchor, d["h"] - h - 96)
+        target = cocoa_rect(self.main_h, x, y, w, h)
+        if not self.visible:
+            start = ((target[0][0], target[0][1] + (8 if self.anchor.startswith("top") else -8)), target[1])
+            self.panel.setFrame_display_(start, True)
+            self.panel.orderFrontRegardless()
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(0.22)
+            self.panel.animator().setFrame_display_(target, True)
+            self.panel.animator().setAlphaValue_(1.0)
+            NSAnimationContext.endGrouping()
+        else:
+            self.panel.setFrame_display_(target, True)
+        self.panel.invalidateShadow()
+        self.visible = True
+        self.hide_at = time.time() + hide_after if hide_after else None
+
+    def set_level(self, level):
+        """Animate the meter bars from a mic RMS level."""
+        if self.meter.isHidden():
+            return
+        self.phase += 0.35
+        v = min(1.0, (level or 0) * 18)
+        Q.CATransaction.begin()
+        Q.CATransaction.setAnimationDuration_(0.08)
+        for i, b in enumerate(self.bars):
+            wob = 0.55 + 0.45 * math.sin(self.phase + i * 1.1)
+            hgt = 4 + 20 * v * wob
+            b.setFrame_(((i * 8, 12 - hgt / 2), (4, hgt)))
+        Q.CATransaction.commit()
+
+    def hide(self):
+        if not self.visible:
+            return
+        self.visible = False
+        self.spinner.stopAnimation_(None)
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.25)
+        self.panel.animator().setAlphaValue_(0.0)
+        NSAnimationContext.endGrouping()
+
+    def tick(self):
+        if self.hide_at and time.time() > self.hide_at:
+            self.hide_at = None
+            self.hide()
+
+
+# ============================================================== calibration screen
+class KeyWindow(NSWindow):
+    """Borderless window that can take the keyboard (for Esc)."""
+    on_escape = None
+
+    def canBecomeKeyWindow(self):
+        return True
+
+    def keyDown_(self, event):
+        if event.keyCode() == 53 and self.on_escape:
+            self.on_escape()
+
+
+class CalibrationScreen:
+    def __init__(self, main_h, on_escape):
+        self.main_h, self.on_escape = main_h, on_escape
+        self.win = None
+        self.d = None
+
+    def _ensure(self, d):
+        if self.win is not None and self.d and self.d["id"] == d["id"]:
+            return
+        self.close()
+        self.d = d
+        w = KeyWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            cocoa_rect(self.main_h, d["x"], d["y"], d["w"], d["h"]), BORDERLESS, NSBackingStoreBuffered, False)
+        w.on_escape = self.on_escape
+        w.setLevel_(LEVEL_HUD + 1)
+        w.setOpaque_(False)
+        w.setBackgroundColor_(NSColor.clearColor())
+        w.setCollectionBehavior_(1 | 16 | 256)
+        share(w)
+        bg = NSVisualEffectView.alloc().initWithFrame_(NSMakeRect(0, 0, d["w"], d["h"]))
+        bg.setMaterial_(15)       # full-screen UI
+        bg.setBlendingMode_(0)
+        bg.setState_(1)
+        bg.setAppearance_(__import__("AppKit").NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua"))
+        bg.setWantsLayer_(True)
+        dim = Q.CALayer.layer()
+        dim.setFrame_(((0, 0), (d["w"], d["h"])))
+        dim.setBackgroundColor_(color("#05070c", 0.72).CGColor())
+        bg.layer().addSublayer_(dim)
+        root = Q.CALayer.layer()
+        root.setFrame_(((0, 0), (d["w"], d["h"])))
+        root.setGeometryFlipped_(True)
+        bg.layer().addSublayer_(root)
+        w.setContentView_(bg)
+        self.bg, self.root = bg, root
+
+        self.title = label("", 30, NSFontWeightBold, NSColor.whiteColor())
+        self.title.setAlignment_(1)
+        self.sub = label("", 15, NSFontWeightRegular, color("#ffffff", 0.7))
+        self.sub.setAlignment_(1)
+        self.count = label("", 12, NSFontWeightMedium, color("#ffffff", 0.5))
+        self.count.setAlignment_(1)
+        self.hint = label("", 14, NSFontWeightMedium, color("#9fd0ff"))
+        self.hint.setAlignment_(1)
+        for v in (self.title, self.sub, self.count, self.hint):
+            bg.addSubview_(v)
+
+        # progress track
+        self.track = Q.CALayer.layer()
+        self.track.setFrame_(((d["w"] / 2 - 120, 30), (240, 4)))
+        self.track.setCornerRadius_(2)
+        self.track.setBackgroundColor_(color("#ffffff", 0.15).CGColor())
+        self.fill = Q.CALayer.layer()
+        self.fill.setFrame_(((0, 0), (0, 4)))
+        self.fill.setCornerRadius_(2)
+        self.fill.setBackgroundColor_(color("#0a84ff").CGColor())
+        self.track.addSublayer_(self.fill)
+        root.addSublayer_(self.track)
+
+        # the dot: soft halo, shrinking ring, bright core
+        self.halo = Q.CAGradientLayer.layer()
+        self.halo.setType_(Q.kCAGradientLayerRadial)
+        self.halo.setColors_([color("#0a84ff", 0.55).CGColor(), color("#0a84ff", 0.0).CGColor()])
+        self.halo.setStartPoint_((0.5, 0.5))
+        self.halo.setEndPoint_((1, 1))
+        self.halo.setBounds_(((0, 0), (90, 90)))
+        self.ring = Q.CALayer.layer()
+        self.ring.setBounds_(((0, 0), (48, 48)))
+        self.ring.setCornerRadius_(24)
+        self.ring.setBorderWidth_(2.5)
+        self.ring.setBorderColor_(color("#ffffff", 0.9).CGColor())
+        self.core = Q.CALayer.layer()
+        self.core.setBounds_(((0, 0), (12, 12)))
+        self.core.setCornerRadius_(6)
+        self.core.setBackgroundColor_(NSColor.whiteColor().CGColor())
+        self.core.setShadowColor_(color("#0a84ff").CGColor())
+        self.core.setShadowRadius_(8)
+        self.core.setShadowOpacity_(1.0)
+        self.core.setShadowOffset_((0, 0))
+        for l in (self.halo, self.ring, self.core):
+            l.setOpacity_(0.0)
+            root.addSublayer_(l)
+
+        self.win = w
+        NSApp.activateIgnoringOtherApps_(True)
+        w.makeKeyAndOrderFront_(None)
+        w.setAlphaValue_(0.0)
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.3)
+        w.animator().setAlphaValue_(1.0)
+        NSAnimationContext.endGrouping()
+
+    def _place(self, view, text, y, h):
+        d = self.d
+        view.setStringValue_(text or "")
+        view.setHidden_(not text)
+        view.setFrame_(NSMakeRect(40, d["h"] - y - h, d["w"] - 80, h))
+
+    def message(self, d, title, subtitle=""):
+        self._ensure(d)
+        for l in (self.halo, self.ring, self.core):
+            l.setOpacity_(0.0)
+        self.hint.setHidden_(True)
+        self.count.setHidden_(True)
+        self._place(self.title, title, d["h"] / 2 - 50, 40)
+        self._place(self.sub, subtitle, d["h"] / 2 + 2, 48)
+        self.sub.setMaximumNumberOfLines_(2)
+
+    def dot(self, d, x, y, i, n, hint=None):
+        self._ensure(d)
+        self.title.setHidden_(True)
+        self.sub.setHidden_(True)
+        lx, ly = x - d["x"], y - d["y"]
+        Q.CATransaction.begin()
+        Q.CATransaction.setAnimationDuration_(0.35)
+        Q.CATransaction.setAnimationTimingFunction_(
+            Q.CAMediaTimingFunction.functionWithName_(Q.kCAMediaTimingFunctionEaseInEaseOut))
+        for l in (self.halo, self.ring, self.core):
+            l.setPosition_((lx, ly))
+            l.setOpacity_(1.0)
+        self.fill.setFrame_(((0, 0), (240 * i / max(n, 1), 4)))
+        Q.CATransaction.commit()
+        shrink = Q.CABasicAnimation.animationWithKeyPath_("transform.scale")
+        shrink.setFromValue_(1.6)
+        shrink.setToValue_(0.35)
+        shrink.setDuration_(1.4)
+        shrink.setTimingFunction_(Q.CAMediaTimingFunction.functionWithName_(Q.kCAMediaTimingFunctionEaseOut))
+        shrink.setFillMode_(Q.kCAFillModeForwards)
+        shrink.setRemovedOnCompletion_(False)
+        self.ring.addAnimation_forKey_(shrink, "shrink")
+        pulse = Q.CABasicAnimation.animationWithKeyPath_("transform.scale")
+        pulse.setFromValue_(0.8)
+        pulse.setToValue_(1.15)
+        pulse.setDuration_(0.9)
+        pulse.setAutoreverses_(True)
+        pulse.setRepeatCount_(1e9)
+        self.halo.addAnimation_forKey_(pulse, "pulse")
+        self._place(self.count, f"{i} / {n}", 44, 18)
+        if hint:
+            hy = ly + 46 if ly < d["h"] - 120 else ly - 70
+            self.hint.setStringValue_(hint)
+            self.hint.setHidden_(False)
+            self.hint.setFrame_(NSMakeRect(lx - 220, d["h"] - hy - 22, 440, 22))
+        else:
+            self.hint.setHidden_(True)
+
+    def close(self):
+        if self.win is not None:
+            self.win.orderOut_(None)
+            self.win = None
+            self.d = None
+
+
+# ============================================================== air-writing pad
+class InkPad:
+    """A floating glass card that shows what you write in the air, live."""
+    W, H = 900, 420
+    X0, Y0, IW, IH = 30, 78, 840, 318     # ink area inside the card (top-left coords)
+
+    def __init__(self, main_h):
+        self.main_h = main_h
+        p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, self.W, self.H), BORDERLESS | PANEL_NONACTIVATING, NSBackingStoreBuffered, False)
+        p.setLevel_(LEVEL_HUD)
+        p.setOpaque_(False)
+        p.setBackgroundColor_(NSColor.clearColor())
+        p.setHasShadow_(True)
+        p.setIgnoresMouseEvents_(True)
+        p.setCollectionBehavior_(1 | 16 | 256)
+        share(p)
+        p.setAlphaValue_(0.0)
+        glass, _ = glass_view(NSMakeRect(0, 0, self.W, self.H), 30)
+        host = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, self.W, self.H))
+        host.setWantsLayer_(True)
+        icon = NSImageView.alloc().initWithFrame_(NSMakeRect(26, self.H - 58, 32, 32))
+        icon.setImage_(symbol("hand.draw.fill", 24, NSFontWeightSemibold, [color("#0a84ff")]))
+        title = label(T("write_title"), 16, NSFontWeightSemibold)
+        title.setFrame_(NSMakeRect(66, self.H - 44, 600, 22))
+        sub = label(T("write_sub"), 12, NSFontWeightRegular, NSColor.secondaryLabelColor())
+        sub.setFrame_(NSMakeRect(66, self.H - 62, 600, 18))
+        for v in (icon, title, sub):
+            host.addSubview_(v)
+        root = Q.CALayer.layer()
+        root.setFrame_(((0, 0), (self.W, self.H)))
+        root.setGeometryFlipped_(True)
+        host.layer().addSublayer_(root)
+        base = Q.CALayer.layer()          # baseline, like ruled paper
+        base.setFrame_(((self.X0 + 20, self.Y0 + self.IH * 0.72), (self.IW - 40, 1)))
+        base.setBackgroundColor_(color("#8e8e93", 0.35).CGColor())
+        root.addSublayer_(base)
+        self.ink = Q.CAShapeLayer.layer()
+        self.ink.setFillColor_(None)
+        self.ink.setStrokeColor_(color("#0a84ff").CGColor())
+        self.ink.setLineWidth_(6.5)
+        self.ink.setLineCap_(Q.kCALineCapRound)
+        self.ink.setLineJoin_(Q.kCALineJoinRound)
+        self.ink.setShadowColor_(color("#0a84ff").CGColor())
+        self.ink.setShadowRadius_(7)
+        self.ink.setShadowOpacity_(0.7)
+        self.ink.setShadowOffset_((0, 0))
+        root.addSublayer_(self.ink)
+        self.cursor = Q.CALayer.layer()
+        self.cursor.setBounds_(((0, 0), (18, 18)))
+        self.cursor.setCornerRadius_(9)
+        self.cursor.setBorderWidth_(2)
+        self.cursor.setBorderColor_(color("#0a84ff").CGColor())
+        root.addSublayer_(self.cursor)
+        if NSGlassEffectView is not None:
+            glass.setContentView_(host)
+        else:
+            glass.addSubview_(host)
+        p.setContentView_(glass)
+        self.panel = p
+        self.visible = False
+
+    def show(self, d):
+        x = d["x"] + d["w"] / 2 - self.W / 2
+        y = d["y"] + d["h"] * 0.58 - self.H / 2
+        self.update([], None, False)
+        self.panel.setFrame_display_(cocoa_rect(self.main_h, x, y, self.W, self.H), True)
+        self.panel.orderFrontRegardless()
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.2)
+        self.panel.animator().setAlphaValue_(1.0)
+        NSAnimationContext.endGrouping()
+        self.visible = True
+
+    def hide(self):
+        if not self.visible:
+            return
+        self.visible = False
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.3)
+        self.panel.animator().setAlphaValue_(0.0)
+        NSAnimationContext.endGrouping()
+
+    def _pt(self, u, v):
+        return self.X0 + u * self.IW, self.Y0 + v * self.IH
+
+    def update(self, strokes, tip, pen):
+        path = Q.CGPathCreateMutable()
+        for s in strokes:
+            if len(s) < 1:
+                continue
+            Q.CGPathMoveToPoint(path, None, *self._pt(*s[0]))
+            for u, v in s[1:]:
+                Q.CGPathAddLineToPoint(path, None, *self._pt(u, v))
+        Q.CATransaction.begin()
+        Q.CATransaction.setDisableActions_(True)
+        self.ink.setPath_(path)
+        if tip is None:
+            self.cursor.setOpacity_(0.0)
+        else:
+            self.cursor.setOpacity_(1.0)
+            self.cursor.setPosition_(self._pt(*tip))
+            self.cursor.setBackgroundColor_(color("#0a84ff", 0.9 if pen else 0.0).CGColor())
+        Q.CATransaction.commit()
+
+
+# ============================================================== hand guide
+class HandCoach:
+    """A small card in the top-right corner: a live map of the camera's view with your
+    hand in it, what pose it reads, and how to move if tracking is struggling."""
+    W, H = 318, 92
+    MW, MH = 112, 63          # mini camera view
+    POSES = {"wand": ("wand.and.rays", "#bf5af2"), "grab": ("hand.pinch.fill", "#bf5af2"),
+             "press": ("hand.tap.fill", "#bf5af2"),
+             "pinch": ("hand.pinch.fill", "#30d158"), "palm": ("hand.raised.fill", "#30d158"),
+             "vee": ("hand.point.up.fill", "#30d158"), "point": ("hand.point.up.left.fill", "#30d158"),
+             "fist": ("hand.raised.fill", "#8e8e93"), "hand": ("hand.raised.fill", "#30d158"),
+             None: ("hand.raised.slash.fill", "#ff9f0a")}
+
+    def __init__(self, main_h, region):
+        self.main_h = main_h
+        p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, self.W, self.H), BORDERLESS | PANEL_NONACTIVATING, NSBackingStoreBuffered, False)
+        p.setLevel_(LEVEL_HUD)
+        p.setOpaque_(False)
+        p.setBackgroundColor_(NSColor.clearColor())
+        p.setHasShadow_(True)
+        p.setIgnoresMouseEvents_(True)
+        p.setCollectionBehavior_(1 | 16 | 256)
+        share(p)
+        p.setAlphaValue_(0.0)
+        glass, _ = glass_view(NSMakeRect(0, 0, self.W, self.H), 24)
+        host = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, self.W, self.H))
+        host.setWantsLayer_(True)
+        root = Q.CALayer.layer()
+        root.setFrame_(((0, 0), (self.W, self.H)))
+        root.setGeometryFlipped_(True)
+        host.layer().addSublayer_(root)
+        mx, my = 14, (self.H - self.MH) / 2
+        self.mo = (mx, my)
+        frame = Q.CALayer.layer()
+        frame.setFrame_(((mx, my), (self.MW, self.MH)))
+        frame.setCornerRadius_(8)
+        frame.setBackgroundColor_(color("#000000", 0.25).CGColor())
+        frame.setBorderColor_(color("#8e8e93", 0.5).CGColor())
+        frame.setBorderWidth_(1)
+        root.addSublayer_(frame)
+        (rx0, rx1), (ry0, ry1) = region
+        reg = Q.CALayer.layer()                 # where your hand reaches every screen corner
+        reg.setFrame_(((mx + rx0 * self.MW, my + ry0 * self.MH), ((rx1 - rx0) * self.MW, (ry1 - ry0) * self.MH)))
+        reg.setCornerRadius_(5)
+        reg.setBorderColor_(color("#0a84ff", 0.55).CGColor())
+        reg.setBorderWidth_(1)
+        root.addSublayer_(reg)
+        self.box = Q.CALayer.layer()
+        self.box.setCornerRadius_(4)
+        self.box.setBorderWidth_(1.5)
+        root.addSublayer_(self.box)
+        self.dot = Q.CALayer.layer()
+        self.dot.setBounds_(((0, 0), (9, 9)))
+        self.dot.setCornerRadius_(4.5)
+        root.addSublayer_(self.dot)
+        tx = mx + self.MW + 14
+        self.icon = NSImageView.alloc().initWithFrame_(NSMakeRect(tx, self.H - 40, 22, 22))
+        self.title = label("", 13.5, NSFontWeightSemibold)
+        self.title.setFrame_(NSMakeRect(tx + 28, self.H - 38, self.W - tx - 40, 18))
+        self.sub = label("", 11.5, NSFontWeightRegular, NSColor.secondaryLabelColor())
+        self.sub.setFrame_(NSMakeRect(tx, 12, self.W - tx - 12, 36))
+        self.sub.setMaximumNumberOfLines_(2)
+        self.sub.setLineBreakMode_(0)
+        for v in (self.icon, self.title, self.sub):
+            host.addSubview_(v)
+        if NSGlassEffectView is not None:
+            glass.setContentView_(host)
+        else:
+            glass.addSubview_(host)
+        p.setContentView_(glass)
+        self.panel = p
+        self.visible = False
+        self.key = None
+        self.disp = None
+
+    def show(self, d):
+        x = d["x"] + d["w"] - self.W - 16
+        y = d["y"] + 40
+        if not self.visible or self.disp != d["id"]:
+            self.panel.setFrame_display_(cocoa_rect(self.main_h, x, y, self.W, self.H), True)
+            self.panel.orderFrontRegardless()
+            self.disp = d["id"]
+        if not self.visible:
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(0.2)
+            self.panel.animator().setAlphaValue_(1.0)
+            NSAnimationContext.endGrouping()
+            self.visible = True
+
+    def hide(self):
+        if not self.visible:
+            return
+        self.visible = False
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.35)
+        self.panel.animator().setAlphaValue_(0.0)
+        NSAnimationContext.endGrouping()
+
+    def update(self, st):
+        seen, pose, hint = st.get("seen"), st.get("pose"), st.get("hint")
+        icon, tint = self.POSES.get(pose if seen else None, self.POSES["hand"])
+        if hint and seen:
+            tint = "#ff9f0a"
+        key = (seen, pose, hint)
+        if key != self.key:
+            self.key = key
+            self.icon.setImage_(symbol(icon, 17, NSFontWeightSemibold, [color(tint)]))
+            self.title.setStringValue_(T("pose_" + (pose or "none")) if seen else T("hand_none"))
+            self.sub.setStringValue_(T("hint_" + hint) if hint else T("hand_ok"))
+        mx, my = self.mo
+        Q.CATransaction.begin()
+        Q.CATransaction.setAnimationDuration_(0.12)
+        if seen:
+            x0, y0, x1, y1 = st["box"]
+            self.box.setFrame_(((mx + x0 * self.MW, my + y0 * self.MH), ((x1 - x0) * self.MW, (y1 - y0) * self.MH)))
+            self.box.setBorderColor_(color(tint, 0.9).CGColor())
+            self.box.setOpacity_(1.0)
+            self.dot.setPosition_((mx + st["x"] * self.MW, my + st["y"] * self.MH))
+            self.dot.setBackgroundColor_(color(tint).CGColor())
+            self.dot.setOpacity_(1.0)
+        else:
+            self.box.setOpacity_(0.0)
+            self.dot.setOpacity_(0.0)
+        Q.CATransaction.commit()
+
+
+# ============================================================== drop on iPhone
+class DropView(NSView):
+    """Accepts files, links and text dragged onto it (by mouse or by the hand wand)."""
+    on_drop = None
+    on_hover = None
+
+    def draggingEntered_(self, info):
+        if self.on_hover:
+            self.on_hover(True)
+        return 1                      # NSDragOperationCopy
+
+    def draggingUpdated_(self, info):
+        return 1
+
+    def draggingExited_(self, info):
+        if self.on_hover:
+            self.on_hover(False)
+
+    def prepareForDragOperation_(self, info):
+        return True
+
+    def performDragOperation_(self, info):
+        from AppKit import NSPasteboardURLReadingFileURLsOnlyKey
+        from Foundation import NSString
+        pb = info.draggingPasteboard()
+        items = list(pb.readObjectsForClasses_options_([NSURL], {}) or [])
+        if not items:
+            items = [str(t) for t in (pb.readObjectsForClasses_options_([NSString], {}) or [])]
+        if self.on_hover:
+            self.on_hover(False)
+        if self.on_drop and items:
+            self.on_drop(items)
+        return bool(items)
+
+
+class DropZone:
+    """A glass target near the bottom of the screen: drop on it to AirDrop to your iPhone."""
+    W, H = 300, 92
+
+    def __init__(self, main_h, on_drop):
+        from AppKit import NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeURL
+        self.main_h = main_h
+        p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, self.W, self.H), BORDERLESS | PANEL_NONACTIVATING, NSBackingStoreBuffered, False)
+        p.setLevel_(LEVEL_HUD)
+        p.setOpaque_(False)
+        p.setBackgroundColor_(NSColor.clearColor())
+        p.setHasShadow_(True)
+        p.setCollectionBehavior_(1 | 16 | 256)
+        share(p)
+        p.setAlphaValue_(0.0)
+        glass, _ = glass_view(NSMakeRect(0, 0, self.W, self.H), self.H / 2)
+        host = DropView.alloc().initWithFrame_(NSMakeRect(0, 0, self.W, self.H))
+        host.registerForDraggedTypes_([NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString])
+        host.on_drop = on_drop
+        host.on_hover = self._hover
+        host.setWantsLayer_(True)
+        self.ring = Q.CALayer.layer()
+        self.ring.setFrame_(((4, 4), (self.W - 8, self.H - 8)))
+        self.ring.setCornerRadius_((self.H - 8) / 2)
+        self.ring.setBorderWidth_(2)
+        self.ring.setBorderColor_(color("#0a84ff", 0.5).CGColor())
+        host.layer().addSublayer_(self.ring)
+        self.icon = NSImageView.alloc().initWithFrame_(NSMakeRect(22, 22, 48, 48))
+        self.icon.setImage_(symbol("iphone.gen3.radiowaves.left.and.right", 32, NSFontWeightRegular, [color("#0a84ff")]))
+        self.title = label(T("drop_title"), 15, NSFontWeightSemibold)
+        self.title.setFrame_(NSMakeRect(80, 47, self.W - 96, 20))
+        self.sub = label(T("drop_sub"), 11.5, NSFontWeightRegular, NSColor.secondaryLabelColor())
+        self.sub.setFrame_(NSMakeRect(80, 28, self.W - 96, 16))
+        for v in (self.icon, self.title, self.sub):
+            host.addSubview_(v)
+        if NSGlassEffectView is not None:
+            glass.setContentView_(host)
+        else:
+            glass.addSubview_(host)
+        p.setContentView_(glass)
+        self.panel = p
+        self.visible = False
+
+    def _hover(self, on):
+        Q.CATransaction.begin()
+        Q.CATransaction.setAnimationDuration_(0.18)
+        self.ring.setBorderColor_(color("#0a84ff", 1.0 if on else 0.5).CGColor())
+        self.ring.setBorderWidth_(3 if on else 2)
+        self.ring.setBackgroundColor_(color("#0a84ff", 0.16 if on else 0.0).CGColor())
+        Q.CATransaction.commit()
+
+    def show(self, d):
+        x = d["x"] + d["w"] / 2 - self.W / 2
+        y = d["y"] + d["h"] - self.H - 70
+        self.panel.setFrame_display_(cocoa_rect(self.main_h, x, y, self.W, self.H), True)
+        self.panel.orderFrontRegardless()
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.2)
+        self.panel.animator().setAlphaValue_(1.0)
+        NSAnimationContext.endGrouping()
+        self.visible = True
+
+    def hide(self):
+        if not self.visible:
+            return
+        self.visible = False
+        self._hover(False)
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.25)
+        self.panel.animator().setAlphaValue_(0.0)
+        NSAnimationContext.endGrouping()
+        # fully out of the way once faded, so it never catches clicks
+        self.panel.performSelector_withObject_afterDelay_("orderOut:", None, 0.3)
+
+
+def airdrop(items) -> bool:
+    """Open the AirDrop sheet for files (NSURL), links or text."""
+    from AppKit import NSSharingService, NSSharingServiceNameSendViaAirDrop
+    svc = NSSharingService.sharingServiceNamed_(NSSharingServiceNameSendViaAirDrop)
+    if svc is None or not svc.canPerformWithItems_(items):
+        return False
+    NSApp.activateIgnoringOtherApps_(True)
+    svc.performWithItems_(items)
+    return True
+
+
+# ============================================================== camera panel
+class CameraPanel:
+    """What the tracking camera sees (mirrored, with your irises marked). Opens on the
+    screen you're looking at, under the hand guide; drag it anywhere."""
+    W, H = 400, 225
+
+    def __init__(self, main_h, title=None):
+        self.main_h = main_h
+        style = 1 | 2 | (1 << 4) | (1 << 13) | PANEL_NONACTIVATING   # titled, closable, utility, HUD
+        p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, self.W, self.H), style, NSBackingStoreBuffered, False)
+        p.setTitle_(title or T("camera"))
+        p.setLevel_(LEVEL_HUD - 1)
+        p.setFloatingPanel_(True)
+        p.setHidesOnDeactivate_(False)
+        p.setReleasedWhenClosed_(False)
+        p.setCollectionBehavior_(1 | 256)
+        share(p)
+        iv = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, self.W, self.H))
+        iv.setImageScaling_(3)   # proportionally up or down
+        iv.setWantsLayer_(True)
+        iv.layer().setCornerRadius_(8)
+        iv.layer().setMasksToBounds_(True)
+        iv.layer().setBackgroundColor_(color("#000000").CGColor())
+        p.setContentView_(iv)
+        self.panel, self.view = p, iv
+        self.placed = False
+
+    @property
+    def shown(self):
+        return bool(self.panel.isVisible())
+
+    def set_png_b64(self, b64):
+        if not self.shown or not b64:
+            return
+        raw = base64.b64decode(b64)
+        img = NSImage.alloc().initWithData_(NSData.dataWithBytes_length_(raw, len(raw)))
+        self.view.setImage_(img)
+
+    def set_title(self, t):
+        self.panel.setTitle_(t)
+
+    def place(self, d, below=150):
+        x = d["x"] + d["w"] - self.W - 16
+        y = d["y"] + below
+        self.panel.setFrame_display_(cocoa_rect(self.main_h, x, y, self.W, self.H + 22), True)
+
+    def toggle(self, on=None, d=None):
+        show = (not self.shown) if on is None else on
+        if show:
+            if d is not None:
+                self.place(d)
+            self.panel.orderFrontRegardless()
+        else:
+            self.panel.orderOut_(None)
+
+
+def desk_view_device():
+    """The Desk View camera (an iPhone used as the Mac's webcam via Continuity Camera,
+    or a Mac with a Center Stage camera), or None."""
+    import AVFoundation as A
+    try:
+        types = [A.AVCaptureDeviceTypeDeskViewCamera]
+    except AttributeError:
+        return None
+    s = A.AVCaptureDeviceDiscoverySession.discoverySessionWithDeviceTypes_mediaType_position_(
+        types, A.AVMediaTypeVideo, 0)
+    devs = list(s.devices() or [])
+    return devs[0] if devs else None
+
+
+class DeskViewPanel(CameraPanel):
+    """Live Desk View: the top-down picture of your desk, straight from AVFoundation."""
+
+    def __init__(self, main_h):
+        super().__init__(main_h, T("desk_view"))
+        self.session = None
+
+    def toggle(self, on=None, d=None):
+        show = (not self.shown) if on is None else on
+        if show:
+            dev = desk_view_device()
+            if dev is None:
+                return False
+            if self.session is None:
+                import AVFoundation as A
+                sess = A.AVCaptureSession.alloc().init()
+                inp, err = A.AVCaptureDeviceInput.deviceInputWithDevice_error_(dev, None)
+                if inp is None or not sess.canAddInput_(inp):
+                    return False
+                sess.addInput_(inp)
+                layer = A.AVCaptureVideoPreviewLayer.layerWithSession_(sess)
+                layer.setVideoGravity_(A.AVLayerVideoGravityResizeAspect)
+                layer.setFrame_(self.view.bounds())
+                self.view.layer().addSublayer_(layer)
+                self.session = sess
+            self.session.startRunning()
+            if d is not None:
+                self.place(d, below=150 + self.H + 40)
+            self.panel.orderFrontRegardless()
+            return True
+        if self.session is not None:
+            self.session.stopRunning()
+        self.panel.orderOut_(None)
+        return True
+
+
+# ============================================================== menu bar
+class MenuController(NSObject):
+    def initWithApp_(self, app):
+        self = objc.super(MenuController, self).init()
+        self.app = app
+        return self
+
+    def menuNeedsUpdate_(self, menu):
+        self.app.refresh_menu()
+
+    def toggleGlow_(self, s): self.app.cmd("glow")
+    def toggleHints_(self, s): self.app.cmd("hints")
+    def toggleFollow_(self, s): self.app.cmd("glow_follow")
+    def toggleCoach_(self, s): self.app.cmd("coach")
+    def toggleBold_(self, s): self.app.cmd("bold")
+    def toggleCursor_(self, s): self.app.cmd("cursor")
+    def toggleScroll_(self, s): self.app.cmd("scroll")
+    def toggleCamera_(self, s): self.app.cmd("camera")
+    def toggleDemo_(self, s): self.app.cmd("demo")
+    def toggleLogin_(self, s): self.app.cmd("login")
+    def toggleDesk_(self, s): self.app.cmd("desk")
+    def toggleGestures_(self, s): self.app.cmd("gestures")
+    def togglePhone_(self, s): self.app.cmd("phone")
+    def openIPhone_(self, s): self.app.cmd("iphone")
+    def toggleDrop_(self, s): self.app.cmd("dropzone")
+    def toggleTouch_(self, s): self.app.cmd("air_touch")
+    def togglePhoneMirror_(self, s): self.app.cmd("phone_mirror")
+    def togglePause_(self, s): self.app.cmd("pause")
+    def recenter_(self, s): self.app.cmd("recenter")
+    def recalibrate_(self, s): self.app.cmd("recalibrate")
+    def howto_(self, s): self.app.cmd("onboarding")
+    def quit_(self, s): self.app.cmd("quit")
+
+
+class MenuBar:
+    def __init__(self, app):
+        self.app = app
+        self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(-1)
+        self.set_icon("idle")
+        self.ctrl = MenuController.alloc().initWithApp_(app)
+        m = NSMenu.alloc().init()
+        m.setDelegate_(self.ctrl)
+        m.setAutoenablesItems_(False)
+
+        def add(title, action=None, key="", enabled=True, icon=None):
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, key)
+            if action:
+                it.setTarget_(self.ctrl)
+            it.setEnabled_(enabled)
+            if icon:
+                it.setImage_(symbol(icon, 13, NSFontWeightRegular))
+            m.addItem_(it)
+            return it
+
+        self.header = add("Gaze Bridge", enabled=False)
+        self.header.setAttributedTitle_(__import__("Foundation").NSAttributedString.alloc().initWithString_attributes_(
+            "Gaze Bridge", {"NSFont": NSFont.systemFontOfSize_weight_(13, NSFontWeightBold)}))
+        self.status = add("", enabled=False, icon="eye")
+        self.detail = add("", enabled=False, icon="scope")
+        m.addItem_(NSMenuItem.separatorItem())
+        add(T("m_talk"), enabled=False, icon="waveform")
+        add(T("m_cmd"), enabled=False, icon="command")
+        add(T("m_write"), enabled=False, icon="hand.draw")
+        m.addItem_(NSMenuItem.separatorItem())
+        self.i_glow = add(T("m_glow"), "toggleGlow:", icon="sparkles")
+        self.i_follow = add(T("m_follow"), "toggleFollow:", icon="circle.dotted.circle")
+        self.i_follow.setIndentationLevel_(1)
+        self.i_bold = add(T("m_bold"), "toggleBold:", icon="scope")
+        self.i_hints = add(T("m_hints"), "toggleHints:", icon="figure.seated.side")
+        self.i_cursor = add(T("m_cursor"), "toggleCursor:", icon="cursorarrow.motionlines")
+        self.i_scroll = add(T("m_scroll"), "toggleScroll:", icon="arrow.up.and.down.text.horizontal")
+        self.i_camera = add(T("m_camera"), "toggleCamera:", icon="camera")
+        self.i_desk = add(T("m_desk"), "toggleDesk:", icon="rectangle.and.hand.point.up.left")
+        self.i_demo = add(T("m_demo"), "toggleDemo:", icon="record.circle")
+        m.addItem_(NSMenuItem.separatorItem())
+        lab = add(T("m_lab"), enabled=False)
+        lab.setAttributedTitle_(__import__("Foundation").NSAttributedString.alloc().initWithString_attributes_(
+            T("m_lab").upper(), {"NSFont": NSFont.systemFontOfSize_weight_(10.5, NSFontWeightSemibold),
+                                 "NSColor": NSColor.secondaryLabelColor()}))
+        self.i_gestures = add(T("m_gestures"), "toggleGestures:", icon="hand.pinch")
+        self.i_coach = add(T("m_coach"), "toggleCoach:", icon="hand.raised.square")
+        guide = add(T("m_guide"), icon="list.bullet.rectangle")
+        sub = NSMenu.alloc().initWithTitle_(T("m_guide"))
+        sub.setAutoenablesItems_(False)
+        for icon, key in (("hand.point.up.left", "g_point"), ("hand.pinch", "g_drag"), ("hand.tap", "g_tap"),
+                          ("hand.raised.fingers.spread", "g_palm"), ("hand.thumbsup", "g_thumb"),
+                          ("arrow.up.and.down", "g_vee"), ("arrow.left.and.right", "g_swipe"),
+                          ("iphone.gen3.radiowaves.left.and.right", "g_drop"), ("hand.draw", "g_write")):
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(T(key), None, "")
+            it.setEnabled_(False)
+            it.setImage_(symbol(icon, 13, NSFontWeightRegular))
+            sub.addItem_(it)
+        guide.setSubmenu_(sub)
+        self.i_phone = add(T("m_phone"), "togglePhone:", icon="iphone.gen3")
+        m.addItem_(NSMenuItem.separatorItem())
+        hdr = add(T("m_iphone"), enabled=False)
+        hdr.setAttributedTitle_(__import__("Foundation").NSAttributedString.alloc().initWithString_attributes_(
+            T("m_iphone").upper(), {"NSFont": NSFont.systemFontOfSize_weight_(10.5, NSFontWeightSemibold),
+                                    "NSColor": NSColor.secondaryLabelColor()}))
+        add(T("m_open_iphone"), "openIPhone:", icon="iphone.gen3.radiowaves.left.and.right")
+        self.i_drop = add(T("m_airdrop"), "toggleDrop:", icon="square.and.arrow.down.on.square")
+        self.i_touch = add(T("m_touch"), "toggleTouch:", icon="hand.point.up.left")
+        self.i_phone_mirror = add(T("m_phone_mirror"), "togglePhoneMirror:", icon="eyes")
+        m.addItem_(NSMenuItem.separatorItem())
+        add(T("m_recenter"), "recenter:", icon="scope")
+        add(T("m_recal"), "recalibrate:", icon="circle.grid.3x3")
+        self.i_pause = add(T("m_pause"), "togglePause:", icon="pause.circle")
+        m.addItem_(NSMenuItem.separatorItem())
+        self.i_login = add(T("m_login"), "toggleLogin:", icon="power.circle") if APP_PATH else None
+        add(T("m_howto"), "howto:", icon="questionmark.circle")
+        add(T("m_quit"), "quit:", "q", icon="power")
+        self.item.setMenu_(m)
+        self.menu = m
+
+    def set_icon(self, state):
+        name = {"idle": "eye", "listening": "waveform.circle.fill", "busy": "ellipsis.circle",
+                "paused": "eye.slash", "noface": "eye.trianglebadge.exclamationmark"}.get(state, "eye")
+        img = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, "Gaze Bridge")
+        if img is None:
+            img = NSImage.imageWithSystemSymbolName_accessibilityDescription_("eye", "Gaze Bridge")
+        img.setTemplate_(True)
+        self.item.button().setImage_(img)
+
+
+# ============================================================== onboarding
+class OnboardingBridge(NSObject):
+    def initWithApp_(self, app):
+        self = objc.super(OnboardingBridge, self).init()
+        self.app = app
+        return self
+
+    def userContentController_didReceiveScriptMessage_(self, ucc, msg):
+        try:
+            self.app.onboarding_message(dict(msg.body()))
+        except Exception as e:
+            print("onboarding message error:", e)
+
+
+class Onboarding:
+    def __init__(self, app, html_path: Path):
+        from WebKit import WKUserContentController, WKWebView, WKWebViewConfiguration
+        self.app = app
+        cfg = WKWebViewConfiguration.alloc().init()
+        ucc = WKUserContentController.alloc().init()
+        self.bridge = OnboardingBridge.alloc().initWithApp_(app)
+        ucc.addScriptMessageHandler_name_(self.bridge, "gb")
+        cfg.setUserContentController_(ucc)
+        style = 1 | 2 | 8 | (1 << 15)    # titled, closable, miniaturizable, full-size content view
+        w = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 820, 580), style, NSBackingStoreBuffered, False)
+        w.setTitlebarAppearsTransparent_(True)
+        w.setTitleVisibility_(1)
+        w.setMovableByWindowBackground_(True)
+        w.setReleasedWhenClosed_(False)
+        bg = NSVisualEffectView.alloc().initWithFrame_(NSMakeRect(0, 0, 820, 580))
+        bg.setMaterial_(12)      # window background
+        bg.setBlendingMode_(0)
+        bg.setState_(1)
+        web = WKWebView.alloc().initWithFrame_configuration_(NSMakeRect(0, 0, 820, 580), cfg)
+        web.setValue_forKey_(False, "drawsBackground")
+        web.setAutoresizingMask_(2 | 16)
+        bg.addSubview_(web)
+        w.setContentView_(bg)
+        w.center()
+        self.win, self.web = w, web
+        self.html_path = html_path
+
+    def show(self, page=0):
+        html = self.html_path.read_text()
+        icons = {k: symbol_png_data_uri(v, 72, c) for k, (v, c) in {
+            "eye": ("eye.circle.fill", ("#ffffff", "#0a84ff")),
+            "wave": ("waveform.circle.fill", ("#ffffff", "#ff375f")),
+            "cmd": ("command.circle.fill", ("#ffffff", "#30d158")),
+            "lock": ("lock.shield.fill", ("#ffffff", "#5e5ce6")),
+            "grid": ("circle.grid.3x3.circle.fill", ("#ffffff", "#ff9f0a")),
+            "layers": ("square.3.layers.3d", ("#0a84ff",)),
+            "check": ("checkmark.circle.fill", ("#ffffff", "#30d158")),
+            "warn": ("exclamationmark.circle.fill", ("#ffffff", "#ff9f0a")),
+            "person": ("figure.seated.side.right", ("#0a84ff",)),
+            "phone": ("iphone.gen3", ("#0a84ff",)),
+            "hand": ("hand.draw.fill", ("#0a84ff",)),
+            "pinch": ("hand.pinch.fill", ("#30d158",)),
+        }.items()}
+        boot = dict(lang=ui_language(), icons=icons, page=page, perms=self.app.permissions(),
+                    launcher=self.app.launcher_name())
+        html = html.replace("/*BOOT*/", "window.BOOT = " + json.dumps(boot) + ";")
+        self.web.loadHTMLString_baseURL_(html, None)
+        NSApp.activateIgnoringOtherApps_(True)
+        self.win.makeKeyAndOrderFront_(None)
+
+    def update_perms(self):
+        js = "window.setPerms && setPerms(" + json.dumps(self.app.permissions()) + ")"
+        self.web.evaluateJavaScript_completionHandler_(js, None)
+
+    def close(self):
+        self.win.orderOut_(None)
+
+
+SETTINGS_URLS = {
+    "camera": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
+    "microphone": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+    "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "screen": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "input": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+}
+
+
+def open_settings(pane):
+    url = SETTINGS_URLS.get(pane)
+    if url:
+        subprocess.Popen(["open", url])

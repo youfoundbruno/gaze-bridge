@@ -1,0 +1,12 @@
+mediapipe>=0.10.20
+opencv-python
+numpy
+pyobjc-framework-Quartz
+pyobjc-framework-ApplicationServices
+pyobjc-framework-Cocoa
+mcp>=1.2,<2
+pyobjc-framework-AVFoundation
+sounddevice
+mlx-whisper
+pyobjc-framework-WebKit
+pyobjc-framework-Vision

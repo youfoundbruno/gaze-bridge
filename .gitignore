@@ -1,0 +1,11 @@
+# environment and build output
+.venv/
+build/
+dist/
+__pycache__/
+*.pyc
+# downloaded by setup.sh
+models/*.task
+# local data (calibration, logs, screenshots) lives in ~/.gaze-bridge, never here
+*.log
+.DS_Store

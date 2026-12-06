@@ -1,0 +1,364 @@
+# Gaze Bridge
+
+**Control your Mac with your eyes, your voice and your hands — using only the webcam.**
+
+Look at something and talk about it: Gaze Bridge works out what "this" means and tells
+Claude, or does it for you ("click this", "scroll down", "pin this note"). Point a finger
+and your hand becomes a wand that drives the pointer across every screen. Everything
+runs on your Mac: no video or audio leaves it.
+
+| Eyes + voice | Hands: the wand |
+|---|---|
+| ![Look at something, hold ⌥ and talk](docs/demo-gaze.gif) | ![Point to drive the pointer, pinch to click, hold to drag](docs/demo-wand.gif) |
+| A soft glow follows your gaze and snaps onto the window or element you settle on. Hold **right ⌥** to ask Claude about it, or **right ⌘** for a command. | Point with your index finger: the pointer follows your hand over every display. A quick pinch clicks; pinch and hold 1 s to drag. |
+
+<sub>The demos are illustrations drawn in the app's own visual style (`docs/make_demo.py`).
+To record the real thing, turn on **Demo Mode (Show in Recordings)** in the menu bar.</sub>
+
+## What it does
+
+- **Gaze tracking from the webcam** — MediaPipe face and iris landmarks, a per-screen
+  calibrated model, head-pose fusion and multi-display support. It knows how precise it
+  is right now and acts at the **screen**, **window** or **element** level accordingly.
+- **Look and talk to Claude** — hold right ⌥, speak (any language, transcribed on-device
+  with Whisper on MLX), let go: Claude gets your words plus what you were looking at
+  (app, window, element, text, URL and a marked screenshot).
+- **Voice commands** — hold right ⌘: "click", "double click", "scroll down", "focus",
+  "type …", "send", "pin".
+- **Hand gestures** — the wand (point, pinch to click, hold to drag, even files between
+  screens or onto your iPhone), V-sign scroll, open palm to pause, thumbs up for Return,
+  swipe to switch Spaces, and **air writing** (hold right ⇧ and write with your finger).
+- **iPhone** — glance down at your phone to copy what you were reading; control iPhone
+  Mirroring with your hand and voice; AirDrop by dropping on a "Send to iPhone" spot.
+- **A native menu bar app** — Liquid Glass status pills, onboarding, live permission
+  checks, a hand guide, camera and Desk View panels, Demo Mode and Open at Login.
+- **Claude Code integration** — an MCP server (`get_gaze_target`, `get_gaze_history`,
+  `gaze_control`) so Claude can look up what you mean by "this".
+
+```
+webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► smoothing ─► fixations
+                                                                            │
+          macOS Accessibility: app / window / element / text / URL  ◄───────┤
+          screenshot crop with a ring at the gaze point              ◄──────┘
+                                   │
+            local HTTP (127.0.0.1:47800) ─► MCP server "gaze" ─► Claude Code
+```
+
+## Requirements
+
+- A Mac with **Apple Silicon** (M1 or later) — on-device speech recognition uses MLX.
+- **macOS 13** or later (the Liquid Glass look needs macOS 26; older versions get a
+  frosted fallback).
+- A webcam (the built-in one works; one on top of the screen you look at works best).
+- About **4 GB** free: 1.8 GB for the app and 1.6 GB for the speech model, downloaded on
+  first use.
+
+## Install
+
+### Download the app
+
+Grab `Gaze-Bridge-<version>-arm64.zip` from
+[Releases](../../releases), unzip it, move **Gaze Bridge** to Applications and open it.
+The welcome guide walks you through permissions and calibration.
+
+### Or run from source
+
+```bash
+git clone https://github.com/youfoundbruno/gaze-bridge.git
+cd gaze-bridge
+./setup.sh                                   # Python env + face and hand models
+.venv/bin/python -m gazebridge.tracker -v    # start it
+```
+
+`setup.sh` needs [uv](https://docs.astral.sh/uv/) and **Python 3.11 from
+[python.org](https://www.python.org/downloads/macos/)** (the app bundles that framework
+build). It creates `.venv` with the packages in `requirements.txt` and downloads the
+MediaPipe face (3.7 MB) and hand (7.5 MB) models from Google.
+
+When run from a terminal, macOS asks for permissions for that terminal app: **Camera**,
+**Microphone**, **Accessibility**, **Screen Recording** and **Input Monitoring** (System
+Settings → Privacy & Security).
+
+## Build the app
+
+```bash
+app/build.sh             # -> build/Gaze Bridge.app
+app/build.sh --install   # ...and copy it to /Applications
+```
+
+The app is self-contained: a small native launcher (`app/launcher.c`) starts a bundled
+copy of Python 3.11 with every library from `.venv`, the models and the `gazebridge`
+package. Because the launcher starts it, macOS shows permissions as **Gaze Bridge**. The
+icon is drawn by `app/make_icon.py`. Logs go to `~/.gaze-bridge/gaze-bridge.log`.
+
+Signing: the build uses your **Apple Development** certificate if you have one (so
+permissions survive rebuilds), otherwise an ad-hoc signature. Set
+`GAZE_SIGN_IDENTITY="…"` to choose.
+
+## Release: sign and notarize for any Mac
+
+```bash
+# once, on the Mac that signs:
+xcrun notarytool store-credentials gaze-bridge --apple-id you@example.com --team-id TEAMID
+# then:
+app/release.sh                     # -> dist/Gaze-Bridge-<version>-arm64.zip
+app/release.sh --publish v1.0.0    # ...and publish it as a GitHub release (gh CLI)
+```
+
+`release.sh` signs every binary with your **Developer ID Application** certificate,
+hardened runtime and a secure timestamp (`app/entitlements.plist` allows the camera,
+microphone, JIT for Numba/MLX and loading the bundled libraries), sends the app to
+Apple's notary service, staples the ticket and zips it.
+
+## Using it
+
+- **First launch** opens the welcome guide. Calibration follows 13 dots on each display
+  (about 25 seconds per screen). It's saved in `~/.gaze-bridge/`.
+- If the wrong camera opens (for example a virtual camera), run with `--list-cameras`
+  and pass `--camera N`.
+
+Options:
+
+| flag | what it does |
+|---|---|
+| `--cursor fixation` | When you rest your eyes somewhere, the pointer jumps there and snaps onto the button or link. Pair it with Voice Control's "click". |
+| `--cursor follow` | The pointer follows your gaze continuously (jittery). |
+| `--gaze-scroll` | Look at the top or bottom edge of a window to scroll it. |
+| `--mouse-as-gaze` | Test mode: the mouse pointer stands in for your eyes. Needs no camera or calibration. |
+| `--preview`, `--no-overlay` | Hide the camera preview or the gaze ring. |
+| `--composer-app BUNDLE_ID` | Add an app whose text box you dictate into (its text fields aren't treated as targets). |
+
+### Precision levels: screen, window or element
+The tracker continuously estimates how precise your gaze is. It uses each screen's
+calibration error, how far your head is from where you calibrated, how far you're
+turned away, and how much the gaze is jittering. From that it decides how much it can
+claim:
+
+| level | when | what's selected | what Claude gets |
+|---|---|---|---|
+| **element** | facing the calibrated screen, head in place, steady (±160 pt or better) | the element under the glow | element details + close-up + full screen |
+| **window** | less precise (up to ±450 pt) | the window you're looking at (bold outline) | window name/URL + window screenshot + full screen, and a note to ask if unclear |
+| **screen** | worse, e.g. the far screen | the whole screen (soft edge glow) | a full screenshot, and a note to infer from your words or ask |
+
+- **Commands respect the level.** "clica" needs element level, and "desce" and "foca"
+  need window level. Otherwise you get "not precise enough — look closer" instead of a
+  wrong click.
+- **Head hints:** if you drift more than about 6 cm closer or farther, or away from your
+  usual spot, an orange hint at the bottom of the screen says "aproxima-te / come a bit
+  closer", "afasta-te / sit back a bit" or "volta à posição habitual". Turn it off with
+  `--no-guidance`.
+- **No jumping:** an element stays selected for at least 2 seconds. While you hold a voice
+  key, the selection and glow freeze, and what's highlighted when you press is exactly
+  what Claude or the command acts on.
+- **Tuning:** `--element-radius`, `--window-radius` and `--conf-scale` (lower = bolder).
+
+### What you see
+- **A soft blue glow** glides after your gaze with spring-like motion.
+- **The element highlight:** when your eyes rest on a button, link or paragraph, a glowing
+  outline snaps onto it and stays until you clearly look away. That's what "this"
+  refers to, and what "clica" presses.
+- **The window outline:** a faint line around the window you're looking at, which slides
+  when you move to another window.
+- **The screen-switch flash:** a short glow around the edge of a screen when you turn
+  to it.
+- **Ripples:** red when you start talking, green when a command is done.
+
+None of these can be clicked, they never appear in screenshots or screen sharing, and
+they don't hide while the tracker looks things up. Use `--glow-color '#ff9f0a'` to
+change the colour, `--visual ring` for the old red ring, or `--visual none`.
+
+### Optional head-only pointer (`--pointer head`)
+Your head picks the screen and the pointer starts in its centre. Small head turns then
+move it, and about ±8° reaches the edges (`--head-range`). It's off unless you pass the
+flag; the default is still `hybrid`, described below.
+
+### Steadier pointer: eyes for the area, head for the detail
+By default (`--pointer hybrid`), your eyes jump the glow to an area. Then small head
+movements fine-tune it, the way macOS Head Pointer works, and eye-tracker noise no
+longer shakes it. Only a clear look elsewhere (more than `--jump-radius`, 170 pt by
+default) jumps it again. How far your head moves the glow is learned automatically, and
+`--head-gain 1.5` makes it more sensitive. Use `--pointer eyes` for eyes only. With
+practice, a small nod or turn becomes a precise pointer.
+
+### Two screens: head first, then eyes
+Gaze is worked out in two stages:
+1. **Which screen.** Your head position and angle pick the screen. When you switch
+   screens your head turns a lot (often 20–30° between a laptop and an external display), so this
+   step is reliable. It also waits for a clear change before switching, so it doesn't
+   flicker when your head is half-way.
+2. **Where on that screen.** Each screen has its own eyes-plus-head model. The model
+   setup is chosen per screen during calibration.
+
+When calibration moves to the other screen, it pauses to let you turn your head. Dots
+recorded before your head turned are dropped automatically. The camera preview is
+hidden while you calibrate.
+
+### Head movement, drift and recalibration
+- **Calibration asks you to move.** A hint under each dot tells you to lean left, sit
+  back and so on, while you keep looking at the dot. This teaches the model how head
+  position shifts your gaze. The model also uses distance-aware features: the effect of
+  an eye movement on the screen grows with how far you sit. `--no-head-motion` gives
+  the older still-head calibration.
+- **Leaving the calibrated range shows a warning.** If your head moves more than about
+  4 cm outside the positions seen during calibration, the camera preview says so, and
+  `status` reports `head_outside_cm`.
+- **The model reads head pose** (yaw, pitch, roll, distance) together with eye
+  position, so moving your head a little is fine.
+- **It learns from your clicks.** When you click near where it thinks you're looking,
+  it adds that click as a calibration sample and refits. Turn this off with
+  `--no-click-calibration`.
+- **`recenter`** shows one dot on the screen you're looking at and corrects that
+  screen's offset in about 2 seconds. Use it
+  after you change how you're sitting.
+- **`recalibrate`** runs the full dot grid again. Use it after big changes, such as a
+  different chair, different lighting or moving the laptop.
+
+## The menu bar app
+
+Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. It also has switches for the glow, position hints, pointer, edge scrolling and the camera panel, plus Recenter, Recalibrate, Pause and Quit.
+
+- **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions with live status, and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
+- **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear at the bottom.
+- **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
+- **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to Claude.
+- **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
+- **Open at Login** (app only): starts Gaze Bridge when you log in. It's on after the first launch; switch it off in the menu.
+
+## Experiments: hands and phone
+
+All of these use the same webcam and stay on your Mac.
+
+- **Write in the air:** hold **right ⇧**. A glass writing pad appears. Pinch your thumb and index finger to put the pen down, write, and open your fingers to lift it. When you let go of ⇧, Apple's on-device handwriting recognition reads it and types the text where your cursor is. Big letters, one or two words at a time, work best. `--write-key none` turns it off.
+- **Hand gestures** (menu → Hand Gestures, or `--gestures`):
+  - **point** with your index finger to turn on the **wand**: the real pointer follows your hand across every screen;
+  - with the wand on, **pinch** presses, **move** drags and **release** drops. You can drag files and windows between screens, or onto iPhone Mirroring;
+  - a quick **pinch** without the wand clicks the element your eyes selected;
+  - **two fingers ✌️** moved up or down scroll;
+  - an **open palm** held for a second pauses or resumes;
+  - a **thumbs up** 👍 presses Return;
+  - an **open hand swiped** quickly sideways switches desktop (Space).
+- **iPhone Mirroring** (not available in the EU):
+  - while it's in front, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe;
+  - voice commands (right ⌘): "home", "app switcher", "open Messages on iPhone", "type …";
+  - air writing is typed straight into the phone.
+- **Hand guide:** while gestures are on, a small card in the top-right corner shows what the camera sees. The blue box is the area where your hand reaches every corner of your screens; the dot is your hand. It shows the pose it reads (Wand, Pinch, Palm…) and a tip when tracking struggles, for example "Bring your hand closer". The menu has a collapsible **Gesture Guide** listing every gesture.
+- **Send to iPhone (AirDrop):** while you drag with the wand, a "Send to iPhone" spot appears near the bottom of the screen. Drop a file, link or text on it and the AirDrop sheet opens; pick your iPhone. Turn on "Show iPhone Drop Spot" in the menu to use it with normal mouse drags too.
+- **Camera and Desk View:** "Show Camera" opens a live view of the tracking camera on the screen you're looking at, with your irises and your hand box marked. "Show Desk View" shows the top-down desk picture when a Desk View camera exists: an iPhone used as the Mac's webcam (Continuity Camera), or a Mac with a Center Stage camera. A regular built-in camera like the MacBook Pro's can't see the desk.
+- **Position hints** ("Come a little closer") now appear at the top of the screen you're looking at, just under the status pill.
+- **Calmer visuals:** turn off "Glow Follows Your Eyes" to keep only the element, window or screen highlight. "Bolder Element Selection" picks single elements at lower confidence. All menu settings are remembered.
+- **Glance at your phone** (menu → Glance at Phone to Copy, or `--phone-glance`): look down past your screens for about a second, and the last thing you looked at (text and screenshot) goes onto the clipboard. With Universal Clipboard (same Apple Account, Handoff on) you can paste it on your iPhone. It learns what "below the screens" means from your calibration.
+
+## Connect Claude Code
+
+```bash
+claude mcp add --scope user gaze -- "$PWD/.venv/bin/python" "$PWD/gazebridge/mcp_server.py"
+```
+
+Run this from this folder, then start a new session. It adds three tools:
+
+- `get_gaze_target`: the thing you looked at last (or the one you pinned), with a
+  screenshot.
+- `get_gaze_history`: your recent glances, for "compare these two".
+- `gaze_control`: `pin`, `recalibrate`, `recenter`, `cursor_on`, `cursor_off`,
+  `scroll_on`, `scroll_off`, `overlay`, `status`. You can just say "Claude,
+  recalibrate".
+
+The server's instructions tell Claude to look up your gaze whenever you point at
+something without naming it.
+
+## Look and talk (push-to-talk)
+
+**Hold Right Option** while looking at something, and speak in Portuguese, English or
+any other language. Let go when you're done. The tracker then:
+1. captures a close-up of where you were looking, plus the whole screen, both marked
+   with a red ring;
+2. transcribes what you said on your Mac with Whisper (MLX on Apple Silicon);
+3. focuses Claude's message box, pastes both images and the message, and sends it.
+
+The message includes the app, window, element, URL and nearby text.
+
+| | |
+|---|---|
+| **Hold Right Command** | Say a short command about what you're looking at: "clica / click", "clique duplo / double click", "desce / scroll down" (add "muito" or "a lot" for more), "sobe / up", "foca / focus" (bring that window forward), "escreve … / type …", "envia / send" (presses Return), "marca / pin", "recentrar", "recalibrar". |
+| **Press any other key while holding** | Cancels, so shortcuts like ⌥E keep working. |
+| **Say "cancelar / cancel"** | Sends nothing. |
+
+- **Status pill:** shows Listening, transcribing, sent or not understood at the top of
+  the screen you're looking at. It never takes keyboard focus.
+- **Permissions:** the app you start the tracker from also needs **Microphone** and
+  **Input Monitoring** (for the hotkeys).
+- **Speech model:** the first start downloads Whisper large-v3-turbo (about 1.6 GB, from
+  Hugging Face). For a smaller one, use `--whisper-model mlx-community/whisper-small-mlx`.
+- **Microphone:** virtual microphones such as ManyCam are skipped. The built-in mic is
+  used unless you pass `--mic "name"`.
+- Useful options: `--no-auto-send` (paste so you can review, then say "envia"),
+  `--ask-key fn`, `--target-app com.apple.Terminal` (send to Claude Code in Terminal),
+  `--no-voice`.
+- **Starting by voice instead of a key:** add a Voice Control phrase (for example "hey
+  Claude") that runs a Shortcut with `curl -s localhost:47800/ask`. It then listens
+  until you stop talking. `/command` does the same for commands.
+
+## Hands-free control with Voice Control
+
+Turn on **System Settings → Accessibility → Voice Control**. Built-in phrases that
+help here: "click", "scroll down", "show numbers", "show grid", "press Command Return".
+
+To make your own phrases (Voice Control → Commands → +), first create a Shortcut with
+a **Run Shell Script** action, then set the command's Perform to **Run Shortcut**:
+
+| say | Shortcut runs |
+|---|---|
+| "pin this" | `curl -s localhost:47800/pin` |
+| "recenter eyes" | `curl -s localhost:47800/recenter` |
+| "recalibrate eyes" | `curl -s localhost:47800/calibrate` |
+| "eye cursor" | `curl -s localhost:47800/cursor` (toggles on and off) |
+| "eye scroll" | `curl -s localhost:47800/scroll` (toggles on and off) |
+
+From a terminal, the same commands are `./gazectl status|target|pin|recenter|calibrate|cursor|scroll|history`.
+
+**A typical review loop:**
+1. Look at a spot in an artifact and say "pin this".
+2. Look at the Claude box and dictate: "the spacing under this heading is too big".
+3. Say "press Command Return". Claude fetches the pinned target and fixes it.
+
+## Limits
+
+- **Webcam accuracy** is roughly 1–4 cm on screen. That's enough for a paragraph, a
+  card or a button group, not a single word. Snapping to the element under your gaze
+  and the screenshot crop make up for most of this.
+- **For better accuracy**, use a webcam on top of the monitor you're looking at, light
+  from the front, and recalibrate often. Better still is a hardware eye tracker (for
+  example, Tobii through Talon), which this design could take its gaze points from
+  instead of the webcam.
+- **Two screens:** a display far from the camera is less accurate, because your eyes
+  move less (as seen from the camera) when you look at it. Calibrate both screens, or calibrate only one with
+  `curl 'localhost:47800/calibrate?display=1'`.
+- **Electron and Chromium apps** (Claude, VS Code, Chrome) are switched into full
+  accessibility mode at start. The first glance at an app opened later may only return
+  its window.
+
+## Privacy
+
+Video, audio and transcripts stay on your Mac. Nothing is sent anywhere unless you send
+it to Claude yourself (push-to-talk pastes into Claude's message box) or Claude asks the
+local MCP server for your gaze target. Calibration and settings live in `~/.gaze-bridge/`.
+
+## Project layout
+
+| path | what |
+|---|---|
+| `gazebridge/tracker.py` | camera loop, gaze model, UI, HTTP API, hotkeys |
+| `gazebridge/hands.py` | hand tracking, gestures, wand, air writing, phone glance |
+| `gazebridge/ui_native.py` | menu bar, pills, panels, onboarding (AppKit via PyObjC) |
+| `gazebridge/glow.py` | the gaze glow and highlights (Core Animation) |
+| `gazebridge/voice.py`, `actions.py` | push-to-talk, Whisper, commands |
+| `gazebridge/iphone.py` | iPhone Mirroring control |
+| `gazebridge/mcp_server.py` | MCP server for Claude Code |
+| `app/` | launcher, icon, build and release scripts |
+| `docs/` | README demos and the script that draws them |
+
+## License
+
+[MIT](LICENSE). Bundled in the app: Python (PSF License), MediaPipe and its models
+(Apache 2.0), OpenCV (Apache 2.0), PyObjC (MIT), MLX and MLX Whisper (MIT), OpenAI
+Whisper weights (MIT), PyTorch (BSD) and their dependencies, under their own licences.

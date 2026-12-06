@@ -1,0 +1,1598 @@
+"""Gaze Bridge tracker: webcam eye tracking for macOS that remembers what you looked at.
+
+Run it in Terminal (Terminal needs Camera, Accessibility and Screen Recording):
+
+    .venv/bin/python -m gazebridge.tracker
+
+Threads:
+  main    menu bar app: glow, HUD pills, calibration, camera panel, onboarding (AppKit via Tk's loop)
+  camera  webcam -> MediaPipe -> features -> model -> smoothing -> fixations
+  worker  accessibility lookups + screenshot crops for fixations
+  http    127.0.0.1:47800, used by the MCP server, gazectl and Shortcuts
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import collections
+import json
+import os
+import queue
+import random
+import threading
+import time
+import tkinter as tk
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import cv2
+import numpy as np
+
+from . import macos
+from .confidence import Confidence
+from .hands import PhoneGlance
+from .model import FixationDetector, HeadPointer, HeadRefine, MultiScreenModel, OneEuro, features
+
+HOME = Path(os.environ.get("GAZE_BRIDGE_HOME", Path.home() / ".gaze-bridge"))
+CROPS = HOME / "crops"
+CALIB_FILE = HOME / "calibration.npz"
+MODEL_FILE = Path(__file__).resolve().parent.parent / "models" / "face_landmarker.task"
+PORT = int(os.environ.get("GAZE_BRIDGE_PORT", "47800"))
+OWN_PID = os.getpid()
+
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+class AXClient:
+    """Accessibility lookups run in a separate helper process. Querying the system-wide
+    element from a background thread crashes when the point lands on *our own* windows
+    or menu bar (AppKit then runs on that thread); out-of-process it's always safe."""
+
+    def __init__(self):
+        self.proc = None
+        self.lock = threading.Lock()
+
+    def start(self):
+        import subprocess
+        import sys
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "gazebridge.axhelper", str(OWN_PID)],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+    def element_at(self, x, y, timeout=4.0) -> dict:
+        return self.call({"x": x, "y": y}, timeout)
+
+    def call(self, q: dict, timeout=4.0) -> dict:
+        import select
+        with self.lock:
+            for attempt in (1, 2):
+                if self.proc is None or self.proc.poll() is not None:
+                    self.start()
+                try:
+                    self.proc.stdin.write(json.dumps(q) + "\n")
+                    self.proc.stdin.flush()
+                    r, _, _ = select.select([self.proc.stdout], [], [], timeout)
+                    if r:
+                        line = self.proc.stdout.readline()
+                        if line:
+                            return json.loads(line)
+                except (BrokenPipeError, ValueError, OSError):
+                    pass
+                self.proc.kill()
+                self.proc = None
+            return {"error": "accessibility lookup failed"}
+
+
+AX = AXClient()
+VOICE = None
+HANDS = None        # hands.Hands, for air writing and gestures
+WRITER = None
+
+
+# ====================================================================== state
+class State:
+    def __init__(self, args):
+        self.args = args
+        self.lock = threading.RLock()
+        self.displays = macos.displays()
+        self.model = MultiScreenModel()   # head pose -> screen, then eyes+head -> point
+        self.calib_X: list = []        # explicit calibration samples
+        self.calib_Y: list = []
+        self.calib_G: list = []        # dot index, for leave-one-out error
+        self.calib_D: list = []        # display id of each sample
+        self.click_X: collections.deque = collections.deque(maxlen=60)   # implicit samples
+        self.click_Y: collections.deque = collections.deque(maxlen=60)
+        self.click_D: collections.deque = collections.deque(maxlen=60)
+        self.screen = None             # display id you're looking at
+        self.head_out = 0.0            # cm outside the head positions seen in calibration
+        self.conf = Confidence(args.element_radius, args.window_radius, args.conf_scale, args.guidance)
+        self.last_hint = None
+        self.selected = None           # what the glow shows as selected (for voice actions)
+        self.calib_error = None
+        self.filter = OneEuro(args.min_cutoff, args.beta)
+        self.refine = HeadRefine(jump=args.jump_radius, gain=args.head_gain) if args.pointer == "hybrid" else None
+        self.headptr = HeadPointer(gain=args.head_gain, range_x_deg=args.head_range,
+                                   range_y_deg=args.head_range * 0.65) if args.pointer == "head" else None
+        if self.headptr is not None:
+            self.model.classifier.switch_ratio = 0.55   # stickier screen choice while you steer
+        self.detector = FixationDetector(radius=args.fix_radius, min_ms=args.fix_ms)
+        self.history: collections.deque = collections.deque(maxlen=400)
+        self.pin = None
+        self.gaze = None               # filtered (x, y)
+        self.raw_gaze = None
+        self.face = False
+        self.fps = 0.0
+        self.recent_samples: collections.deque = collections.deque(maxlen=12)
+        self.collecting = None         # (dot_index, (x, y), display_id) while a dot is sampled
+        self.cursor_mode = args.cursor  # off | fixation | follow
+        self.scroll_on = args.gaze_scroll
+        self.preview_png = None
+        self.paused = False
+        self.phone = PhoneGlance()     # look down at the phone -> copy to (Universal) clipboard
+        self.phone_on = args.phone_glance
+        self.phone_mirror = False      # glance at the phone -> open iPhone Mirroring instead
+        self.air_touch = args.air_touch  # hand = finger on the mirrored iPhone
+        self.ignore_bundles = set(args.ignore_app)
+        self.composer_bundles = set(args.composer_app)
+        self.ui_queue: queue.Queue = queue.Queue()
+        self.work_queue: queue.Queue = queue.Queue()
+        self.last_cursor = None
+        self.load()
+
+    # ---- persistence
+    def load(self):
+        if not CALIB_FILE.exists():
+            return
+        try:
+            d = np.load(CALIB_FILE, allow_pickle=False)
+            self.calib_X, self.calib_Y = list(d["X"]), list(d["Y"])
+            self.calib_G = list(d["G"]) if "G" in d else [0] * len(self.calib_X)
+            if "D" in d:
+                self.calib_D = list(d["D"])
+            else:   # older file: work out each dot's display from its position
+                self.calib_D = [(macos.display_at(*y, self.displays) or self.displays[0])["id"]
+                                for y in self.calib_Y]
+            self.click_X.clear(); self.click_Y.clear(); self.click_D.clear()
+            self.refit(log_it=False)
+            for row in d["biases"] if "biases" in d else []:
+                if int(row[0]) in self.model.screens:
+                    self.model.screens[int(row[0])].model.bias = np.array(row[1:3])
+            log(f"loaded calibration ({len(self.calib_X)} samples) from {CALIB_FILE}")
+            self.log_quality()
+        except Exception as e:
+            log("could not load calibration:", e)
+
+    def save(self):
+        HOME.mkdir(parents=True, exist_ok=True)
+        biases = [[d, *sm.model.bias] for d, sm in self.model.screens.items()]
+        np.savez(CALIB_FILE, X=np.array(self.calib_X), Y=np.array(self.calib_Y),
+                 G=np.array(self.calib_G), D=np.array(self.calib_D), biases=np.array(biases))
+
+    def log_quality(self):
+        names = {d["id"]: ("MacBook" if d["main"] else f"display {d['id']}") for d in self.displays}
+        for d, (err, subset, alpha) in self.model.errors().items():
+            log(f"  {names.get(d, d)}: estimated error ≈ {err:.0f} pt  (features: {subset}, alpha {alpha:g})")
+        if getattr(self.model, "dropped_dots", None):
+            log(f"  dropped {len(self.model.dropped_dots)} dot(s) recorded before your head had turned to that screen")
+        if len(self.model.screens) > 1:
+            X, D = np.array(self.calib_X), np.array(self.calib_D)
+            log(f"  head pose picks the right screen {self.model.screen_accuracy(X, D) * 100:.0f}% of the time")
+
+    def refit(self, log_it=True):
+        with self.lock:
+            if len(self.calib_X) < 20:
+                return False
+            X = list(self.calib_X) + list(self.click_X)
+            Y = list(self.calib_Y) + list(self.click_Y)
+            G = list(self.calib_G) + [-1] * len(self.click_X)
+            D = list(self.calib_D) + list(self.click_D)
+            w = [1.0] * len(self.calib_X) + [3.0] * len(self.click_X)
+            # Full feature search only on a fresh calibration; click refits reuse it.
+            self.model.fit(X, Y, G, D, w, choose=not self.click_X)
+            try:
+                self.phone.fit(self.calib_X, self.calib_Y)
+            except Exception:
+                pass
+            if self.click_X:
+                for sm in self.model.screens.values():
+                    sm.model.bias = np.zeros(2)
+            if log_it:
+                log(f"model refit: {len(self.calib_X)} calibration + {len(self.click_X)} click samples")
+            return True
+
+    # ---- fixations
+    def relevant(self, f) -> bool:
+        if not f.info:
+            return False
+        return not macos.is_own_or_ignored(f.info, OWN_PID, self.ignore_bundles, self.composer_bundles)
+
+    def target(self, consume=False):
+        """What the user most likely means by 'this': an unconsumed pin, else the most
+        recent sufficiently long fixation outside the place they're typing/dictating."""
+        with self.lock:
+            if self.pin and not self.pin.get("_consumed") and time.time() - self.pin["t_end"] < 600:
+                p = dict(self.pin)
+                if consume:
+                    self.pin["_consumed"] = True
+                p.pop("_consumed", None)
+                return p
+            for f in reversed(self.history):
+                if f.committed and f.duration >= self.args.target_ms / 1000 and self.relevant(f):
+                    return f.to_json()
+        return None
+
+
+# ====================================================================== camera
+def ensure_camera_permission() -> bool:
+    """Ask macOS for camera access from the main thread (OpenCV can't from a worker
+    thread). The prompt is attributed to the app that launched us: Terminal, iTerm or Claude."""
+    import AVFoundation
+    from Foundation import NSDate, NSRunLoop
+    AV = AVFoundation.AVCaptureDevice
+    status = AV.authorizationStatusForMediaType_(AVFoundation.AVMediaTypeVideo)
+    if status == 3:          # authorized
+        return True
+    if status in (1, 2):     # restricted / denied
+        log("camera access is denied — enable it in System Settings → Privacy & Security → Camera "
+            "for the app you launched this from, then restart")
+        return False
+    done = {}
+    def answered(ok):            # PyObjC needs a None return for void blocks
+        done["ok"] = ok
+    AV.requestAccessForMediaType_completionHandler_(AVFoundation.AVMediaTypeVideo, answered)
+    log("asking macOS for camera access — click Allow")
+    while "ok" not in done:
+        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.1))
+    return bool(done["ok"])
+
+
+def open_camera(index: int):
+    cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    if not cap.isOpened():
+        log("could not open camera", index, "(try --list-cameras, then --camera N)")
+        return None
+    log("camera open")
+    return cap
+
+
+def camera_loop(st: State, cap):
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
+
+    if not MODEL_FILE.exists():
+        log(f"missing {MODEL_FILE} — run ./setup.sh first")
+        os._exit(1)
+    opts = vision.FaceLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=str(MODEL_FILE)),
+        running_mode=vision.RunningMode.VIDEO, num_faces=1,
+        output_face_blendshapes=True, output_facial_transformation_matrixes=True,
+    )
+    lm = vision.FaceLandmarker.create_from_options(opts)
+
+    t0 = time.time()
+    frames, fps_t = 0, time.time()
+    was_down = False
+    last_preview = 0.0
+    scroll_since = None
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            time.sleep(0.05)
+            continue
+        now = time.time()
+        if st.paused:
+            st.face = False
+            if HANDS is not None and HANDS.gestures:     # an open palm resumes
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                for ev in HANDS.process(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
+                                        int((now - t0) * 1000), now, frame.shape[1], frame.shape[0]):
+                    if ev[0] == "palm":
+                        st.work_queue.put(("gesture", ev))
+            else:
+                time.sleep(0.05)
+            continue
+        frames += 1
+        if now - fps_t >= 1:
+            st.fps, frames, fps_t = frames / (now - fps_t), 0, now
+        H, W = frame.shape[:2]
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        res = lm.detect_for_video(mp_img, int((now - t0) * 1000))
+        if HANDS is not None and HANDS.active:
+            try:
+                face_box = None
+                if res.face_landmarks:
+                    fx = [p.x for p in res.face_landmarks[0]]
+                    fy = [p.y for p in res.face_landmarks[0]]
+                    face_box = (min(fx), min(fy), max(fx), max(fy))
+                for ev in HANDS.process(mp_img, int((now - t0) * 1000), now, W, H, face_box):
+                    st.work_queue.put(("gesture", ev))
+            except Exception as e:
+                log("hand tracking error:", repr(e))
+
+        s = None
+        if res.face_landmarks:
+            s = features(res.face_landmarks[0],
+                         res.face_blendshapes[0] if res.face_blendshapes else None,
+                         res.facial_transformation_matrixes[0] if res.facial_transformation_matrixes else None,
+                         W, H, now)
+        st.face = s is not None
+        if s is not None and (st.phone_on or st.phone_mirror) and st.phone.update(s.vec, now):
+            st.work_queue.put(("phone", None))
+
+        if s is not None and s.blink < 0.45:
+            st.recent_samples.append(s)
+            col = st.collecting
+            if col is not None:
+                with st.lock:
+                    st.calib_X.append(s.vec)
+                    st.calib_Y.append(col[1])
+                    st.calib_G.append(col[0])
+                    st.calib_D.append(col[2])
+            if st.model.ready or st.headptr is not None:
+                if st.model.ready:
+                    with st.lock:
+                        p, st.screen = st.model.predict(s.vec)
+                        st.head_out = st.model.head_outside(s.vec)
+                else:                       # head mode works without calibration (main screen only)
+                    p, st.screen = None, st.displays[0]["id"]
+                disp = [d for d in st.displays if d["id"] == st.screen] or st.displays
+                if st.headptr is not None:
+                    # head pointer: head picks the screen, then relative head angle moves it
+                    g = st.headptr.update(s.yaw, s.pitch, disp[0], now)
+                    st.conf.level, st.conf.radius = "element", 40.0   # you steer it precisely
+                else:
+                    p = macos.clamp_to_displays(p[0], p[1], disp)
+                    st.raw_gaze = p
+                    st.conf.update(st.model, s.vec, p, st.screen, st.head_out)
+                    g = st.filter(p, now)
+                    if st.refine is not None:
+                        g = st.refine.update(g, s.yaw, s.pitch)
+                        g = macos.clamp_to_displays(g[0], g[1], st.displays)
+                st.gaze = (float(g[0]), float(g[1]))
+                fix, ev = st.detector.update(st.gaze[0], st.gaze[1], now)
+                if ev == "commit":
+                    fix.level, fix.radius = st.conf.level, st.conf.radius
+                    with st.lock:
+                        st.history.append(fix)
+                    st.work_queue.put(("lookup", fix))
+                elif ev == "extend" and fix.crop is None and fix.duration >= st.args.crop_ms / 1000 \
+                        and fix.info and st.relevant(fix) and not getattr(fix, "_crop_queued", False):
+                    fix._crop_queued = True
+                    st.work_queue.put(("crop", fix))
+                if st.conf.hint != st.last_hint:
+                    st.last_hint = st.conf.hint
+                    st.ui_queue.put(("guide", st.conf.hint))
+                handle_cursor(st, fix, ev)
+                scroll_since = handle_scroll(st, fix, now, scroll_since)
+
+        # Implicit recalibration: people look at what they click.
+        if st.args.click_calibration and st.cursor_mode == "off":
+            down = macos.left_button_down()
+            if down and not was_down and len(st.recent_samples) >= 3 and st.model.ready:
+                mx, my = macos.mouse_location()
+                vec = np.mean([x.vec for x in list(st.recent_samples)[-4:]], axis=0)
+                pred, _ = st.model.predict(vec, sticky=False)
+                cd = macos.display_at(mx, my, st.displays)
+                if cd and np.hypot(pred[0] - mx, pred[1] - my) < st.args.click_radius:
+                    with st.lock:
+                        st.click_X.append(vec)
+                        st.click_Y.append((mx, my))
+                        st.click_D.append(cd["id"])
+                    st.refit(log_it=False)
+            was_down = down
+
+        if st.args.preview and now - last_preview > 0.1:
+            last_preview = now
+            st.preview_png = make_preview(frame, s, st)
+
+
+def mouse_loop(st: State):
+    """--mouse-as-gaze: treat the mouse pointer as the gaze point. For trying the
+    Claude side (fixations, lookups, crops, MCP) without a camera or calibration."""
+    log("mouse-as-gaze mode: the pointer stands in for your eyes")
+    st.face = True
+    st.fps = 30.0
+    while True:
+        now = time.time()
+        st.gaze = macos.mouse_location()
+        fix, ev = st.detector.update(st.gaze[0], st.gaze[1], now)
+        if ev == "commit":
+            with st.lock:
+                st.history.append(fix)
+            st.work_queue.put(("lookup", fix))
+        elif ev == "extend" and fix.crop is None and fix.duration >= st.args.crop_ms / 1000 \
+                and fix.info and st.relevant(fix) and not getattr(fix, "_crop_queued", False):
+            fix._crop_queued = True
+            st.work_queue.put(("crop", fix))
+        time.sleep(1 / 30)
+
+
+def make_preview(frame, s, st):
+    small = cv2.resize(frame, (480, 270))
+    small = cv2.flip(small, 1)
+    if s is not None:
+        for (x, y) in s.iris_px:
+            cx = 480 - int(x * 480 / frame.shape[1])
+            cy = int(y * 270 / frame.shape[0])
+            cv2.circle(small, (cx, cy), 3, (0, 255, 0), -1)
+    if HANDS is not None and HANDS.status.get("seen") and HANDS.active:
+        x0, y0, x1, y1 = HANDS.status["box"]
+        cv2.rectangle(small, (int(x0 * 480), int(y0 * 270)), (int(x1 * 480), int(y1 * 270)), (242, 90, 191), 2)
+    txt = f"{st.fps:4.1f} fps  " + ("face ok" if s is not None else "NO FACE")
+    if not st.model.ready:
+        txt += "  not calibrated"
+    elif st.head_out > 4:
+        cv2.putText(small, f"head {st.head_out:.0f} cm outside calibration", (6, 18),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 180, 255), 1, cv2.LINE_AA)
+        cv2.putText(small, "move back, or say recenter / recalibrate", (6, 36),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 180, 255), 1, cv2.LINE_AA)
+    cv2.putText(small, txt, (8, 260), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".png", small)
+    return base64.b64encode(buf.tobytes()).decode() if ok else None
+
+
+def handle_cursor(st: State, fix, ev):
+    if st.cursor_mode == "follow" and st.gaze:
+        if st.last_cursor is None or np.hypot(st.gaze[0] - st.last_cursor[0], st.gaze[1] - st.last_cursor[1]) > 30:
+            st.last_cursor = st.gaze
+            macos.move_mouse(*st.gaze)
+    elif st.cursor_mode == "fixation" and ev == "commit":
+        st.last_cursor = (fix.x, fix.y)
+        macos.move_mouse(fix.x, fix.y)   # the worker snaps it onto the element later
+
+
+def handle_scroll(st: State, fix, now, since):
+    """Look at the top/bottom band of a window to scroll it."""
+    if not st.scroll_on or not fix or not fix.committed or not fix.info.get("window_frame"):
+        return None
+    wx, wy, ww, wh = fix.info["window_frame"]
+    gy = st.gaze[1]
+    band = max(60, wh * 0.12)
+    direction = 1 if gy > wy + wh - band else -1 if gy < wy + band + 40 else 0
+    if direction == 0:
+        return None
+    since = since or now
+    if now - since > 0.5:
+        if st.last_cursor is None or np.hypot(st.gaze[0] - st.last_cursor[0], st.gaze[1] - st.last_cursor[1]) > 80:
+            st.last_cursor = st.gaze
+            macos.move_mouse(*st.gaze)   # scroll events go to the window under the cursor
+        macos.scroll(direction * st.args.scroll_speed)
+    return since
+
+
+# ====================================================================== worker
+def worker_loop(st: State):
+    while True:
+        kind, fix = st.work_queue.get()
+        try:
+            if kind == "lookup":
+                fix.info = AX.element_at(fix.x, fix.y)
+                if fix.info.get("pid") == OWN_PID:          # we hit our own overlay ring
+                    st.ui_queue.put(("overlay_hide", 0.25))
+                    time.sleep(0.08)
+                    fix.info = AX.element_at(fix.x, fix.y)
+                if st.cursor_mode == "fixation":
+                    snap_cursor(st, fix)
+                if st.args.verbose and st.relevant(fix):
+                    log("look:", fix.info.get("app"), "|", fix.info.get("role"), "|",
+                        (fix.info.get("title") or fix.info.get("value") or fix.info.get("nearby_text") or "")[:60])
+            elif kind == "crop":
+                fix.crop = take_crop(st, fix.x, fix.y, fix.info, f"fix-{fix.id}", fix.level)
+            elif kind == "gesture":
+                do_gesture(st, fix)
+            elif kind == "phone":
+                do_phone(st)
+        except Exception as e:
+            log("worker error:", repr(e))
+
+
+def snap_cursor(st: State, fix):
+    f = fix.info.get("element_frame")
+    if f and fix.info.get("role") in macos.INTERACTIVE_ROLES and f[2] < 400 and f[3] < 120 \
+            and st.detector.cur is fix:
+        cx, cy = f[0] + f[2] / 2, f[1] + f[3] / 2
+        st.last_cursor = (cx, cy)
+        macos.move_mouse(cx, cy)
+
+
+def take_crop(st: State, x, y, info, name, level="element"):
+    """Screenshot matched to how precise the gaze is: the element's surroundings,
+    the whole window, or the whole screen."""
+    CROPS.mkdir(parents=True, exist_ok=True)
+    d = macos.display_at(x, y, st.displays) or st.displays[0]
+    wf = (info or {}).get("window_frame")
+    if level == "window" and wf:
+        bx0, by0 = max(wf[0], d["x"]), max(wf[1], d["y"])
+        bx1, by1 = min(wf[0] + wf[2], d["x"] + d["w"]), min(wf[1] + wf[3], d["y"] + d["h"])
+        box, width = (bx0, by0, bx1 - bx0, by1 - by0), 1400
+    elif level in ("window", "screen", "none"):
+        box, width = (d["x"], d["y"], d["w"], d["h"]), 1600
+    else:
+        box, width = macos.crop_box(x, y, info, st.displays), 1200
+    st.ui_queue.put(("overlay_hide", 0.4))
+    time.sleep(0.05)
+    path = macos.capture_region(*box, str(CROPS / f"{name}.png"), mark=(x, y), max_width=width)
+    files = sorted(CROPS.glob("*.png"), key=lambda p: p.stat().st_mtime)
+    for old in files[:-60]:
+        old.unlink(missing_ok=True)
+    return path
+
+
+def Wand_HOLD():
+    from .hands import Wand
+    return Wand.HOLD_S
+
+
+def hud(st, kind, **kw):
+    st.ui_queue.put(("hud", dict(kind=kind, **kw)))
+
+
+def do_gesture(st: State, ev):
+    kind, val = ev
+    if kind == "palm":
+        st.ui_queue.put(("menu", "pause"))
+        hud(st, "resumed" if st.paused else "paused")
+        return
+    if kind == "wand":
+        hud(st, "wand_on" if val else "wand_off")
+        return
+    if kind == "drag":
+        st.ui_queue.put(("drag", val))
+        if val:
+            from .voice import sound
+            sound("Pop")                                   # held 1 s: now you're dragging
+            st.ui_queue.put(("ripple", (*HANDS.wand.p, "#bf5af2")))
+        return
+    if kind == "wand_press":
+        st.ui_queue.put(("press", val))
+        return
+    if kind == "wand_click":
+        st.ui_queue.put(("press", None))
+        st.ui_queue.put(("ripple", (*val, "#30d158")))
+        return
+    if kind == "enter":
+        macos.key(macos.KEY_RETURN)
+        return hud(st, "done", text="↩︎")
+    if kind == "space":       # Control-Right / Control-Left: next / previous desktop
+        import Quartz as Q
+        code = 124 if val > 0 else 123
+        src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
+        for down in (True, False):
+            e = Q.CGEventCreateKeyboardEvent(src, code, down)
+            Q.CGEventSetFlags(e, Q.kCGEventFlagMaskControl)
+            Q.CGEventPost(Q.kCGHIDEventTap, e)
+        return
+    sel = st.selected
+    if kind == "click":
+        if not sel or sel[0] != "element":
+            from .voice import sound
+            sound("Basso")
+            return hud(st, "imprecise_el")
+        f = sel[1]
+        x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
+        AX.call({"cmd": "press", "x": x, "y": y})
+        st.ui_queue.put(("ripple", (x, y, "#30d158")))
+        log("gesture click:", (sel[2] or {}).get("title") or (sel[2] or {}).get("role"))
+    elif kind == "scroll":
+        if sel:
+            f = sel[1]
+            x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
+        elif st.gaze:
+            x, y = st.gaze
+        else:
+            return
+        macos.move_mouse(x, y)
+        total = -val * 2600        # finger up -> content moves up (scroll down)
+        for _ in range(6):
+            macos.scroll(int(total / 6))
+            time.sleep(0.01)
+
+
+def do_phone(st: State):
+    """You glanced down at your phone: put what you were looking at on the clipboard
+    (Universal Clipboard makes it pasteable on the iPhone)."""
+    from .hands import copy_to_clipboard
+    from .voice import sound
+    if st.phone_mirror:
+        from . import iphone
+        iphone.open_mirroring()
+        sound("Glass")
+        log("phone glance: opening iPhone Mirroring")
+        return hud(st, "mirroring")
+    t = st.target()
+    if not t:
+        return hud(st, "phone_nothing")
+    crop = t.get("crop")
+    if not crop or not Path(crop).exists():
+        crop = take_crop(st, t["x"], t["y"], t, f"phone-{int(time.time())}", t.get("gaze_level") or "window")
+    text = "\n".join(v for v in (t.get("title"), t.get("value"), t.get("selected_text"), t.get("nearby_text"),
+                                 t.get("url")) if v and isinstance(v, str))[:4000]
+    copy_to_clipboard(text or None, crop)
+    sound("Glass")
+    log("phone glance: copied", t.get("app"), "|", (text or "")[:60])
+    hud(st, "phone", text=t.get("app") or "")
+
+
+class Writer:
+    """Hold the write key, pinch and write in the air, release: it's typed."""
+
+    def __init__(self, st):
+        self.st = st
+
+    def begin(self):
+        if HANDS is None:
+            return hud(self.st, "no_hands")
+        from .voice import sound
+        HANDS.begin_write()
+        sound("Tink")
+        self.st.ui_queue.put(("ink", True))
+
+    def cancel(self):
+        if HANDS is not None:
+            HANDS.end_write()
+        self.st.ui_queue.put(("ink", False))
+        hud(self.st, "cancelled")
+
+    def end(self):
+        if HANDS is None:
+            return
+        from . import ui_native
+        from .hands import recognize
+        strokes = HANDS.end_write()
+        self.st.ui_queue.put(("ink", False))
+        if not strokes:
+            return hud(self.st, "ink_empty")
+        hud(self.st, "reading")
+        langs = ("pt-BR", "en-US") if ui_native.ui_language() == "pt" else ("en-US", "pt-BR")
+        try:
+            text = recognize(strokes, langs)
+        except Exception as e:
+            log("handwriting error:", repr(e))
+            text = ""
+        log(f"air writing ({len(strokes)} strokes): {text!r}")
+        if not text:
+            return hud(self.st, "ink_unreadable")
+        from . import iphone
+        if iphone.is_front():
+            iphone.type_text(text)          # typed straight into the mirrored iPhone
+        else:
+            macos.paste_items([("text", text)])
+        hud(self.st, "typed", text=text)
+
+
+def iphone_watch(st: State):
+    """While iPhone Mirroring is in front, your hand becomes a finger on the phone."""
+    from . import iphone
+    was = False
+    while True:
+        frame = None
+        try:
+            if HANDS is not None and st.air_touch and not st.paused and iphone.is_front():
+                frame = iphone.window_frame()
+        except Exception:
+            frame = None
+        if HANDS is not None:
+            HANDS.touch_frame = frame
+        if bool(frame) != was:
+            was = bool(frame)
+            hud(st, "touch_on" if was else "touch_off")
+            log("air touch on iPhone:", "on" if was else "off")
+        time.sleep(0.4)
+
+
+def make_pin(st: State) -> dict:
+    """Freeze 'what I'm looking at right now', with a fresh screenshot."""
+    cur = st.detector.cur
+    if cur is not None and cur.committed and time.time() - cur.t_end < 1.0:
+        x, y = cur.x, cur.y
+    elif st.gaze:
+        x, y = st.gaze
+    else:
+        return {"error": "no gaze yet (not calibrated or no face)"}
+    info = AX.element_at(x, y)
+    level, radius = st.conf.level, st.conf.radius
+    crop = take_crop(st, x, y, info, f"pin-{int(time.time())}", level)
+    now = time.time()
+    pin = dict(x=round(x), y=round(y), t_start=round(now, 2), t_end=round(now, 2), pinned=True,
+               crop=crop, gaze_level=level, gaze_radius_pt=round(radius) if radius else None, **info)
+    with st.lock:
+        st.pin = pin
+    log("pinned:", info.get("app"), info.get("role"), info.get("title") or "")
+    st.ui_queue.put(("flash", (x, y)))
+    return pin
+
+
+# ====================================================================== HTTP
+def make_handler(st: State):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, obj, code=200):
+            body = json.dumps(obj, ensure_ascii=False, default=str).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            self.do_GET()
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            path = u.path.rstrip("/") or "/status"
+            if path == "/status":
+                return self._send(dict(
+                    calibrated=st.model.ready or st.args.mouse_as_gaze, mode="mouse" if st.args.mouse_as_gaze else "camera",
+                    screen=st.screen, head_outside_cm=round(st.head_out, 1),
+                    gaze_level=st.conf.level, gaze_radius_pt=round(st.conf.radius) if st.conf.radius else None,
+                    confidence=st.conf.reason, head_hint=st.conf.hint, calib_error_pt={str(k): v for k, v in st.model.errors().items()}, face=st.face,
+                    fps=round(st.fps, 1), gaze=[round(v) for v in st.gaze] if st.gaze else None,
+                    cursor=st.cursor_mode, scroll=st.scroll_on, click_samples=len(st.click_X),
+                    displays=st.displays, accessibility=macos.ax_trusted(),
+                ))
+            if path == "/target":
+                t = st.target(consume=q.get("consume") == "1")
+                return self._send(t or {"error": "nothing looked at recently (is the tracker calibrated?)"})
+            if path == "/fixations":
+                secs = float(q.get("seconds", 60))
+                cut = time.time() - secs
+                with st.lock:
+                    fx = [f.to_json() for f in st.history
+                          if f.committed and f.t_end >= cut and f.info and st.relevant(f)]
+                return self._send(fx[-int(q.get("limit", 30)):])
+            if path in ("/ask", "/command"):
+                if VOICE is None:
+                    return self._send({"error": "voice is off (started with --no-voice?)"})
+                mode = "claude" if path == "/ask" else "command"
+                ok = VOICE.begin(mode, until_silence=True)
+                return self._send({"ok": ok, "message": "listening until you stop talking" if ok else "busy"})
+            if path == "/pin":
+                return self._send(make_pin(st))
+            if path == "/calibrate":
+                st.ui_queue.put(("calibrate", q.get("display", "all")))
+                return self._send({"ok": True, "message": "calibration started on screen"})
+            if path == "/recenter" and st.headptr is not None:
+                st.headptr.recenter()
+                return self._send({"ok": True, "message": "pointer centred"})
+            if path == "/recenter":
+                st.ui_queue.put(("recenter", None))
+                return self._send({"ok": True, "message": "look at the dot"})
+            if path == "/cursor":
+                st.cursor_mode = q.get("mode", "fixation" if st.cursor_mode == "off" else "off")
+                return self._send({"cursor": st.cursor_mode})
+            if path == "/scroll":
+                st.scroll_on = q.get("on", "0" if st.scroll_on else "1") == "1"
+                return self._send({"scroll": st.scroll_on})
+            if path == "/hud":     # show a HUD pill, e.g. /hud?kind=sent&text=hello (for testing)
+                st.ui_queue.put(("hud", dict(q)) if q.get("kind") != "guide" else ("guide", q.get("key")))
+                return self._send({"ok": True})
+            if path == "/menu":    # run a menu command, e.g. /menu?cmd=onboarding
+                st.ui_queue.put(("menu", q.get("cmd")))
+                return self._send({"ok": True})
+            if path == "/write" and WRITER is not None:   # /write?do=begin|end
+                (WRITER.begin if q.get("do", "begin") == "begin" else WRITER.end)()
+                return self._send({"ok": True})
+            if path == "/overlay":
+                st.ui_queue.put(("overlay_toggle", None))
+                return self._send({"ok": True})
+            return self._send({"error": "unknown endpoint"}, 404)
+    return H
+
+
+# ====================================================================== UI (main thread)
+class UI:
+    """Main-thread interface: menu bar item, glass HUD pills, glow, calibration
+    screens, camera panel and onboarding (native AppKit, see ui_native.py). Tk only
+    drives the run loop and the optional red ring."""
+    RING = 34
+
+    HUD = {   # kind -> (SF Symbol, tint, title key, subtitle key, accessory, seconds)
+        "transcribing": ("text.bubble.fill", "#0a84ff", "transcribing", "transcribing_sub", "spinner", None),
+        "sent": ("paperplane.fill", "#30d158", "sent", None, None, 2.2),
+        "pasted": ("doc.on.clipboard.fill", "#30d158", "pasted", None, None, 2.6),
+        "nothing": ("mic.slash.fill", "#8e8e93", "nothing", "nothing_sub", None, 1.6),
+        "cancelled": ("xmark.circle.fill", "#8e8e93", "cancelled", None, None, 1.2),
+        "error": ("exclamationmark.triangle.fill", "#ff9f0a", "error", "error_sub", None, 2.6),
+        "mic_error": ("mic.slash.fill", "#ff9f0a", "mic_error", None, None, 2.6),
+        "imprecise_el": ("scope", "#ff9f0a", "imprecise_el", "imprecise_sub", None, 2.8),
+        "imprecise_win": ("scope", "#ff9f0a", "imprecise_win", "imprecise_sub", None, 2.8),
+        "done": ("checkmark.circle.fill", "#30d158", "done", None, None, 1.5),
+        "not_understood": ("questionmark.circle.fill", "#ff9f0a", "not_understood", None, None, 2.6),
+        "cal_done": ("checkmark.seal.fill", "#30d158", "cal_done", None, None, 3.0),
+        "cal_failed": ("exclamationmark.triangle.fill", "#ff9f0a", "cal_failed", "cal_failed_sub", None, 4.0),
+        "reading": ("pencil.and.scribble", "#0a84ff", "reading", None, "spinner", None),
+        "typed": ("character.cursor.ibeam", "#30d158", "typed", None, None, 2.4),
+        "ink_empty": ("hand.pinch.fill", "#8e8e93", "ink_empty", "ink_empty_sub", None, 2.6),
+        "ink_unreadable": ("scribble.variable", "#ff9f0a", "ink_unreadable", "ink_unreadable_sub", None, 2.8),
+        "phone": ("iphone.gen3.radiowaves.left.and.right", "#0a84ff", "phone", "phone_sub", None, 2.6),
+        "phone_nothing": ("iphone.gen3", "#8e8e93", "phone_nothing", "phone_nothing_sub", None, 2.4),
+        "gestures_on": ("hand.raised.fill", "#30d158", "gestures_on", "gestures_sub", None, 3.2),
+        "gestures_off": ("hand.raised.slash.fill", "#8e8e93", "gestures_off", None, None, 1.6),
+        "phone_on": ("iphone.gen3", "#30d158", "phone_on", "phone_on_sub", None, 3.2),
+        "phone_off": ("iphone.gen3.slash", "#8e8e93", "phone_off", None, None, 1.6),
+        "needs_cal": ("circle.grid.3x3.fill", "#ff9f0a", "needs_cal", None, None, 2.2),
+        "paused": ("pause.circle.fill", "#8e8e93", "paused", "paused_sub", None, 3.0),
+        "resumed": ("eye.circle.fill", "#30d158", "resumed", None, None, 1.6),
+        "no_hands": ("hand.raised.slash.fill", "#ff9f0a", "no_hands", None, None, 2.4),
+        "wand_on": ("wand.and.rays", "#bf5af2", "wand_on", "wand_sub", None, 2.6),
+        "demo_on": ("record.circle", "#ff453a", "demo_on", "demo_on_sub", None, 3.5),
+        "demo_off": ("eye.slash", "#8e8e93", "demo_off", "demo_off_sub", None, 3.0),
+        "desk_none": ("iphone.gen3", "#ff9f0a", "desk_none", "desk_none_sub", None, 4.0),
+        "airdrop": ("dot.radiowaves.up.forward", "#0a84ff", "airdrop", "airdrop_sub", None, 2.0),
+        "airdrop_fail": ("exclamationmark.triangle.fill", "#ff9f0a", "airdrop_fail", None, None, 2.4),
+        "wand_off": ("wand.and.rays.inverse", "#8e8e93", "wand_off", None, None, 1.2),
+        "mirroring": ("iphone.gen3.radiowaves.left.and.right", "#0a84ff", "mirroring", "mirroring_sub", None, 2.4),
+        "touch_on": ("hand.point.up.left.fill", "#0a84ff", "touch_on", "touch_sub", None, 3.4),
+        "touch_off": ("hand.raised.slash.fill", "#8e8e93", "touch_off", None, None, 1.4),
+        "mirror_glance_on": ("iphone.gen3", "#30d158", "mirror_glance_on", "mirror_glance_sub", None, 3.0),
+        "mirror_glance_off": ("iphone.gen3.slash", "#8e8e93", "mirror_glance_off", None, None, 1.6),
+    }
+    GUIDE = {"closer": ("arrow.down.right.and.arrow.up.left", "closer", "closer_sub"),
+             "back": ("arrow.up.left.and.arrow.down.right", "back", "back_sub"),
+             "usual": ("figure.seated.side.right", "usual", "usual_sub")}
+
+    def __init__(self, st: State):
+        from . import ui_native as N
+        from AppKit import NSApplication
+        self.N, self.st = N, st
+        self.root = tk.Tk()
+        self.root.withdraw()
+        # A menu bar app: no Dock icon, no app menu.
+        NSApplication.sharedApplication().setActivationPolicy_(1)
+        self.main_h = next((d for d in st.displays if d["main"]), st.displays[0])["h"]
+        self.overlay_on = st.args.visual == "ring" and st.args.overlay
+        self.hidden_until = 0.0
+        self.calib = None
+        self.paused = False
+        self.listening = False
+        self._make_overlay()
+        self.glow = None
+        if st.args.visual == "glow":
+            try:
+                from .glow import GlowOverlay
+                self.glow = GlowOverlay(st.displays, color=st.args.glow_color)
+            except Exception as e:
+                log("glow overlay failed, using the ring instead:", repr(e))
+                self.overlay_on = True
+        self.pill = N.Pill(self.main_h, "top")
+        self.guide = N.Pill(self.main_h, "top2")    # just under the status pill, near the camera
+        self.guide_disp = None
+        self.guide_key = None
+        self.calscreen = N.CalibrationScreen(self.main_h, lambda: st.ui_queue.put(("calib_cancel", None)))
+        self.camera = N.CameraPanel(self.main_h)
+        self.desk = N.DeskViewPanel(self.main_h)
+        self._last_png = None
+        self.menu = N.MenuBar(self)
+        self.ink = N.InkPad(self.main_h)
+        self.drop = N.DropZone(self.main_h, lambda items: st.ui_queue.put(("airdrop", items)))
+        self.drop_pinned = False      # shown from the menu (for normal mouse drags too)
+        from .hands import Wand
+        self.coach = N.HandCoach(self.main_h, (Wand.REGION_X, Wand.REGION_Y))
+        self.coach_on = True
+        self._drag_since = None
+        self.bold = False
+        self._load_settings()
+        if st.args.preview:
+            self.camera.toggle(True, d=N.active_display(st))
+        self.onboarding = None
+        self._icon_t = 0.0
+        self.root.after(16, self.tick)
+
+    # ------------------------------------------------------------- app adapter
+    def cmd(self, name):
+        """From the menu / native callbacks: never touch Tk inside an AppKit callback
+        (it aborts Python), so queue it for the next tick."""
+        self.st.ui_queue.put(("menu", name))
+
+    SETTINGS = HOME / "settings.json"
+
+    def _load_settings(self):
+        try:
+            cfg = json.loads(self.SETTINGS.read_text())
+        except Exception:
+            cfg = {}
+        st = self.st
+        if self.glow:
+            self.glow.visible = cfg.get("glow", True)
+            self.glow.follow = cfg.get("glow_follow", True)
+        st.conf.guidance = cfg.get("hints", st.conf.guidance)
+        self._set_bold(cfg.get("bold", False))
+        if HANDS is not None:
+            HANDS.gestures = cfg.get("gestures", HANDS.gestures)
+        st.phone_on = cfg.get("phone", st.phone_on) and st.phone.ready
+        st.phone_mirror = cfg.get("phone_mirror", False) and st.phone.ready
+        st.air_touch = cfg.get("air_touch", st.air_touch)
+        self.coach_on = cfg.get("coach", True)
+        self.demo = cfg.get("demo", False)
+        self.N.set_demo(self.demo)
+        if self.N.APP_PATH and "login" not in cfg:
+            self.N.set_login(True)          # first launch of the app: open at login (switch off in the menu)
+
+    def _save_settings(self):
+        st = self.st
+        cfg = dict(glow=self.glow.visible if self.glow else True, glow_follow=self.glow.follow if self.glow else True,
+                   hints=st.conf.guidance, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
+                   phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch,
+                   coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
+                   login=self.N.login_enabled())
+        try:
+            self.SETTINGS.write_text(json.dumps(cfg, indent=1))
+        except Exception:
+            pass
+
+    def _set_bold(self, on):
+        """Bolder: pick single elements at lower confidence (more selections, more mistakes)."""
+        self.bold = on
+        c, a = self.st.conf, self.st.args
+        c.scale = a.conf_scale * (0.55 if on else 1.0)
+        c.element_radius = a.element_radius * (1.5 if on else 1.0)
+        c.window_radius = a.window_radius * (1.25 if on else 1.0)
+
+    def _do_cmd(self, name):
+        self.__do_cmd(name)
+        self._save_settings()
+
+    def __do_cmd(self, name):
+        st = self.st
+        if name == "glow" and self.glow:
+            self.glow.toggle()
+        elif name == "glow":
+            self.overlay_on = not self.overlay_on
+        elif name == "glow_follow" and self.glow:
+            self.glow.follow = not self.glow.follow
+        elif name == "bold":
+            self._set_bold(not self.bold)
+        elif name == "hints":
+            st.conf.guidance = not st.conf.guidance
+            if not st.conf.guidance:
+                self.show_guide(None)
+        elif name == "cursor":
+            st.cursor_mode = "fixation" if st.cursor_mode == "off" else "off"
+        elif name == "scroll":
+            st.scroll_on = not st.scroll_on
+        elif name == "camera":
+            self.camera.toggle(d=self.N.active_display(st))
+            st.args.preview = self.camera.shown
+        elif name == "demo":
+            self.demo = not getattr(self, "demo", False)
+            self.N.set_demo(self.demo)
+            self.show_hud({"kind": "demo_on" if self.demo else "demo_off"})
+        elif name == "login":
+            self.N.set_login(not self.N.login_enabled())
+        elif name == "desk":
+            if self.desk.shown:
+                self.desk.toggle(False)
+            elif not self.desk.toggle(True, d=self.N.active_display(st)):
+                self.show_hud({"kind": "desk_none"})
+        elif name == "pause":
+            self.paused = st.paused = not self.paused
+            if self.paused:
+                st.gaze = None
+                self.show_guide(None)
+        elif name == "recenter":
+            if st.headptr is not None:
+                st.headptr.recenter()
+            else:
+                self.start_calibration("recenter")
+        elif name == "recalibrate":
+            self.start_calibration("all")
+        elif name == "gestures":
+            if HANDS is None:
+                return self.show_hud({"kind": "no_hands"})
+            HANDS.gestures = not HANDS.gestures
+            self.show_hud({"kind": "gestures_on" if HANDS.gestures else "gestures_off"})
+        elif name == "phone":
+            if not st.phone.ready:
+                return self.show_hud({"kind": "needs_cal"})
+            st.phone_on = not st.phone_on
+            self.show_hud({"kind": "phone_on" if st.phone_on else "phone_off"})
+        elif name == "iphone":
+            from . import iphone
+            iphone.open_mirroring()
+            self.show_hud({"kind": "mirroring"})
+        elif name == "air_touch":
+            if HANDS is None:
+                return self.show_hud({"kind": "no_hands"})
+            st.air_touch = not st.air_touch
+        elif name == "phone_mirror":
+            if not st.phone.ready:
+                return self.show_hud({"kind": "needs_cal"})
+            st.phone_mirror = not st.phone_mirror
+            self.show_hud({"kind": "mirror_glance_on" if st.phone_mirror else "mirror_glance_off"})
+        elif name == "coach":
+            self.coach_on = not self.coach_on
+        elif name == "dropzone":
+            self.drop_pinned = not self.drop_pinned
+            if self.drop_pinned:
+                self.drop.show(self.N.active_display(st))
+            else:
+                self.drop.hide()
+        elif name == "onboarding":
+            self.show_onboarding()
+        elif name == "quit":
+            self.quit()
+
+    def refresh_menu(self):
+        st, T, m = self.st, self.N.T, self.menu
+        if self.paused:
+            status = T("m_paused")
+        elif not st.face:
+            status = "No face in view" if self.N.ui_language() == "en" else "Sem cara à vista"
+        else:
+            status = f"{T('m_following')} · {st.fps:.0f} fps"
+        m.status.setTitle_(status)
+        names = {d["id"]: ("MacBook" if d["main"] else f"Display {i + 1}") for i, d in enumerate(st.displays)}
+        lv = T("lv_" + (st.conf.level or "none"))
+        m.detail.setTitle_(f"{T('m_screen')}: {names.get(st.screen, '—')}   ·   {T('m_precision')}: {lv}")
+        on = lambda b: 1 if b else 0
+        m.i_glow.setState_(on(self.glow.visible if self.glow else self.overlay_on))
+        m.i_follow.setState_(on(self.glow is not None and self.glow.follow))
+        m.i_follow.setEnabled_(self.glow is not None and self.glow.visible)
+        m.i_bold.setState_(on(self.bold))
+        m.i_hints.setState_(on(st.conf.guidance))
+        m.i_cursor.setState_(on(st.cursor_mode != "off"))
+        m.i_scroll.setState_(on(st.scroll_on))
+        m.i_camera.setState_(on(self.camera.shown))
+        m.i_desk.setState_(on(self.desk.shown))
+        m.i_demo.setState_(on(getattr(self, "demo", False)))
+        if m.i_login is not None:
+            m.i_login.setState_(on(self.N.login_enabled()))
+        m.i_pause.setState_(on(self.paused))
+        m.i_gestures.setState_(on(HANDS is not None and HANDS.gestures))
+        m.i_phone.setState_(on(st.phone_on))
+        m.i_touch.setState_(on(HANDS is not None and st.air_touch))
+        m.i_phone_mirror.setState_(on(st.phone_mirror))
+        m.i_drop.setState_(on(self.drop_pinned))
+        m.i_coach.setState_(on(self.coach_on))
+
+    def permissions(self):
+        import AVFoundation
+        import Quartz as Q
+        AV = AVFoundation.AVCaptureDevice
+        def av(t):
+            s = AV.authorizationStatusForMediaType_(t)
+            return True if s == 3 else None if s == 0 else False
+        def safe(f):
+            try:
+                return bool(f())
+            except Exception:
+                return None
+        return dict(camera=av(AVFoundation.AVMediaTypeVideo), microphone=av(AVFoundation.AVMediaTypeAudio),
+                    accessibility=macos.ax_trusted(), screen=safe(Q.CGPreflightScreenCaptureAccess),
+                    input=safe(Q.CGPreflightListenEventAccess))
+
+    def launcher_name(self):
+        """The app macOS attributes our permissions to (whoever started us)."""
+        import subprocess
+        pid = os.getppid()
+        for _ in range(12):
+            try:
+                out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True,
+                                     text=True).stdout.strip()
+                ppid, comm = out.split(None, 1)
+            except Exception:
+                break
+            if ".app/" in comm:
+                name = comm.split(".app/")[0].rsplit("/", 1)[-1]
+                return name[:1].upper() + name[1:]
+            pid = int(ppid)
+            if pid <= 1:
+                break
+        return "Terminal"
+
+    def show_onboarding(self, page=0):
+        if self.onboarding is None:
+            self.onboarding = self.N.Onboarding(self, Path(__file__).with_name("onboarding.html"))
+        self.onboarding.show(page)
+
+    def onboarding_message(self, msg):
+        self.st.ui_queue.put(("onboard", msg))
+
+    def _onboarding_message(self, msg):
+        a = msg.get("action")
+        if a == "settings":
+            self.N.open_settings(msg.get("pane"))
+        elif a == "perms":
+            self.onboarding.update_perms()
+        elif a in ("close", "calibrate"):
+            (HOME / "onboarded").touch()
+            self.onboarding.close()
+            if a == "calibrate":
+                self.root.after(700, lambda: self.start_calibration("all"))
+
+    def quit(self):
+        try:
+            self.calscreen.close()
+            if self.glow:
+                self.glow.close()
+        finally:
+            os._exit(0)
+
+    # ------------------------------------------------------------- HUD
+    def show_hud(self, ev):
+        T, kind = self.N.T, ev.get("kind")
+        d = self.N.active_display(self.st)
+        if kind == "listening":
+            self.listening = True
+            sub = T("listening_claude") if ev.get("mode") == "claude" else T("listening_cmd")
+            self.pill.show(d, "waveform", "#ff375f", T("listening"), sub, "meter")
+            return
+        self.listening = False
+        spec = self.HUD.get(kind)
+        if spec is None:
+            return
+        icon, tint, title, sub, acc, secs = spec
+        subtitle = T(sub) if sub else ""
+        text = (ev.get("text") or "").strip()
+        if text and kind in ("sent", "pasted", "not_understood", "typed"):
+            subtitle = "“" + (text if len(text) < 60 else text[:57] + "…") + "”"
+        elif text and kind in ("done", "phone"):
+            subtitle = text
+        self.pill.show(d, icon, tint, T(title), subtitle, acc, secs)
+
+    def show_guide(self, key):
+        if key == self.guide_key:
+            return
+        self.guide_key = key
+        if not key or key not in self.GUIDE or self.calib is not None or self.paused:
+            self.guide.hide()
+            return
+        icon, title, sub = self.GUIDE[key]
+        d = self.N.active_display(self.st)
+        self.guide_disp = d["id"]
+        self.guide.show(d, icon, "#ff9f0a", self.N.T(title), self.N.T(sub))
+
+    # ------------------------------------------------------------- optional red ring
+    def _make_overlay(self):
+        r = self.RING
+        w = tk.Toplevel(self.root)
+        w.overrideredirect(True)
+        w.title("gaze-overlay")
+        w.wm_attributes("-topmost", True)
+        try:
+            w.wm_attributes("-transparent", True)
+            w.config(bg="systemTransparent")
+            c = tk.Canvas(w, width=r, height=r, bg="systemTransparent", highlightthickness=0)
+        except tk.TclError:
+            c = tk.Canvas(w, width=r, height=r, highlightthickness=0)
+        c.create_oval(4, 4, r - 4, r - 4, outline="#ff3b30", width=3)
+        c.pack()
+        w.geometry(f"{r}x{r}+-10000+-10000")
+        self.overlay, self.overlay_canvas = w, c
+        self.root.update_idletasks()
+        self.root.after(300, self._configure_native_overlay)
+
+    def _configure_native_overlay(self):
+        try:
+            from AppKit import NSApplication
+            for nsw in NSApplication.sharedApplication().windows():
+                if str(nsw.title()) == "gaze-overlay":
+                    nsw.setIgnoresMouseEvents_(True)
+                    self.N.share(nsw)
+                    nsw.setLevel_(1000)
+                    nsw.setCollectionBehavior_(1 | 16)
+                    nsw.setHasShadow_(False)
+        except Exception as e:
+            log("overlay native config failed:", e)
+
+    # ------------------------------------------------------------- loop
+    def tick(self):
+        st = self.st
+        try:
+            while True:
+                kind, arg = st.ui_queue.get_nowait()
+                if kind == "calibrate":
+                    self.start_calibration(arg)
+                elif kind == "recenter":
+                    self.start_calibration("recenter")
+                elif kind == "overlay_hide":
+                    if not self.glow:
+                        self.hidden_until = time.time() + arg
+                elif kind == "overlay_toggle":
+                    self.cmd("glow")
+                elif kind == "ripple":
+                    if self.glow:
+                        self.glow.ripple(*arg[:2], color=arg[2] if len(arg) > 2 else None)
+                elif kind == "hud":
+                    self.show_hud(arg)
+                elif kind == "guide":
+                    self.show_guide(arg)
+                elif kind == "menu":
+                    self._do_cmd(arg)
+                elif kind == "onboard":
+                    self._onboarding_message(arg)
+                elif kind == "drag":
+                    self._drag_since = time.time() if arg else None
+                    if not arg and not self.drop_pinned:
+                        self.root.after(400, lambda: None if self._drag_since or self.drop_pinned else self.drop.hide())
+                elif kind == "airdrop":
+                    if not self.drop_pinned:
+                        self.drop.hide()
+                    ok = self.N.airdrop(arg)
+                    log("airdrop:", len(arg), "item(s)", "ok" if ok else "unavailable")
+                    self.show_hud({"kind": "airdrop" if ok else "airdrop_fail"})
+                elif kind == "press":
+                    if self.glow:
+                        self.glow.hold_ring(arg, Wand_HOLD())
+                elif kind == "calib_cancel":
+                    self._calib_finish(cancel=True)
+                elif kind == "ink":
+                    if arg:
+                        self.pill.hide()
+                        self.ink.show(self.N.active_display(st))
+                    else:
+                        self.ink.hide()
+                elif kind == "lock":
+                    if self.glow:
+                        self.glow.lock(arg)
+                elif kind == "flash":
+                    if self.glow:
+                        self.glow.ripple(*arg, color="#30d158")
+        except queue.Empty:
+            pass
+        except Exception as e:
+            log("ui error:", repr(e))
+
+        hide = self.calib is not None or self.paused
+        if self.glow:
+            try:
+                self.glow.update(None if hide else st.gaze, st.screen, st.detector.cur, hidden=hide,
+                                 level=st.conf.level, radius=st.conf.radius)
+                st.selected = None if hide else self.glow.selection()
+            except Exception as e:
+                log("glow error:", repr(e))
+                self.glow = None
+        if self.overlay_on and st.gaze and not hide and time.time() > self.hidden_until:
+            r = self.RING
+            self.overlay.geometry(f"+{int(st.gaze[0] - r / 2)}+{int(st.gaze[1] - r / 2)}")
+        else:
+            self.overlay.geometry("+-10000+-10000")
+
+        self.pill.tick()
+        if self.guide_key and self.guide.visible and self.st.screen != self.guide_disp:
+            key, self.guide_key = self.guide_key, None     # follow you to the screen you look at
+            self.show_guide(key)
+        self._tick_coach()
+        if self._drag_since and not self.drop.visible and time.time() - self._drag_since > 0.35:
+            d = macos.display_at(*macos.mouse_location(), st.displays) or self.N.active_display(st)
+            self.drop.show(d)
+        if self.ink.visible and HANDS is not None:
+            self.ink.update(*HANDS.snapshot())
+        if self.listening and VOICE is not None:
+            self.pill.set_level(VOICE.rec.level)
+        st.args.preview = self.camera.shown
+        if self.camera.shown and st.preview_png and st.preview_png is not self._last_png:
+            self._last_png = st.preview_png
+            self.camera.set_png_b64(st.preview_png)
+            if not getattr(self, "_cam_logged", False):
+                self._cam_logged = True
+                log("camera panel: showing live frames")
+        now = time.time()
+        if now - self._icon_t > 0.4:
+            self._icon_t = now
+            state = ("paused" if self.paused else "listening" if self.listening
+                     else "noface" if not st.face and not st.args.mouse_as_gaze else "idle")
+            if state != getattr(self, "_icon_state", None):
+                self._icon_state = state
+                self.menu.set_icon(state)
+        self.root.after(16, self.tick)
+
+    def _tick_coach(self):
+        """Hand guide: visible while gestures/wand/writing are on and a hand was seen
+        in the last few seconds (or when one is needed but missing)."""
+        if HANDS is None or not self.coach_on or not (HANDS.gestures or HANDS.writing):
+            return self.coach.hide()
+        stt = HANDS.status
+        recent = time.time() - stt.get("t", 0) < 4.0
+        if not (recent or HANDS.wand.on or HANDS.writing):
+            return self.coach.hide()
+        d = macos.display_at(*macos.mouse_location(), self.st.displays) if HANDS.wand.on else None
+        self.coach.show(d or self.N.active_display(self.st))
+        self.coach.update(stt)
+
+    # ------------------------------------------------------------- calibration
+    def start_calibration(self, which):
+        if self.calib is not None:
+            return
+        st = self.st
+        st.displays = macos.displays()
+        self.show_guide(None)
+        self.pill.hide()
+        if which == "recenter":
+            d = self.N.active_display(st)
+            points = [(0, d, (d["x"] + d["w"] / 2, d["y"] + d["h"] / 2))]
+        else:
+            ds = st.displays if which in ("all", None) else \
+                [d for i, d in enumerate(st.displays) if str(i) == str(which)] or st.displays[:1]
+            points = []
+            for d in ds:
+                grid = [(fx, fy) for fy in (0.08, 0.5, 0.92) for fx in (0.06, 0.5, 0.94)]
+                grid += [(0.28, 0.29), (0.72, 0.29), (0.28, 0.71), (0.72, 0.71)]
+                random.shuffle(grid)
+                points += [(len(points) + i, d, (d["x"] + fx * d["w"], d["y"] + fy * d["h"]))
+                           for i, (fx, fy) in enumerate(grid)]
+            with st.lock:
+                st.calib_X, st.calib_Y, st.calib_G, st.calib_D = [], [], [], []
+                st.click_X.clear()
+                st.click_Y.clear()
+                st.click_D.clear()
+        self.calib = dict(mode=which, points=points, i=-1, disp=None)
+        log(f"calibration: {len(points)} dots")
+        self._calib_intro()
+
+    def _calib_intro(self):
+        T = self.N.T
+        d = self.calib["points"][0][1]
+        self.calib["disp"] = d["id"]
+        if self.calib["mode"] == "recenter":
+            self.calscreen.message(d, T("cal_recenter"), "")
+            delay = 1400
+        else:
+            sub = T("cal_intro") + "\n" + (T("cal_intro2") if self.st.args.head_motion else "Esc")
+            self.calscreen.message(d, T("cal_title"), sub)
+            delay = 3800 if self.st.args.head_motion else 2200
+        self.root.after(delay, self._calib_next)
+
+    def _calib_next(self):
+        c = self.calib
+        if c is None:
+            return
+        c["i"] += 1
+        if c["i"] >= len(c["points"]):
+            return self._calib_finish()
+        idx, d, (gx, gy) = c["points"][c["i"]]
+        if c["disp"] != d["id"]:
+            # New screen: give the head time to turn before any samples are taken.
+            c["disp"] = d["id"]
+            c["i"] -= 1
+            self.calscreen.message(d, self.N.T("cal_switch"), self.N.T("cal_switch_sub"))
+            self.root.after(2200, self._calib_next)
+            return
+        hint = None
+        if c["mode"] != "recenter" and self.st.args.head_motion:
+            # Vary head position between dots so the model learns how head movement
+            # shifts the gaze point (otherwise it only works from one exact spot).
+            hints = self.N.T("hints")
+            hint = hints[c["i"] % len(hints)]
+        self.calscreen.dot(d, gx, gy, c["i"] + 1, len(c["points"]), hint)
+        self.root.after(850, lambda: self._collect(idx, (gx, gy), d["id"]))
+
+    def _collect(self, idx, pt, did):
+        if self.calib is None:
+            return
+        if self.calib["mode"] == "recenter":
+            self.calib["recenter_pt"] = pt
+            self.root.after(1000, self._calib_finish)
+            return
+        self.st.collecting = (idx, pt, did)
+        self.root.after(1600 if self.st.args.head_motion else 1000, self._stop_collect)
+
+    def _stop_collect(self):
+        self.st.collecting = None
+        self._calib_next()
+
+    def _calib_finish(self, cancel=False):
+        c, st = self.calib, self.st
+        st.collecting = None
+        if c is None:
+            return
+        self.calscreen.close()
+        self.calib = None
+        if cancel:
+            log("calibration cancelled")
+            self.show_hud({"kind": "cancelled"})
+            st.load()
+            return
+        if c["mode"] == "recenter":
+            samples = list(st.recent_samples)[-8:]
+            did = c["points"][0][1]["id"]
+            if st.model.ready and samples and did in st.model.screens:
+                vec = np.mean([s.vec for s in samples], axis=0)
+                with st.lock:
+                    st.model.set_bias(did, c["recenter_pt"], vec)
+                st.filter = OneEuro(st.args.min_cutoff, st.args.beta)
+                if st.refine:
+                    st.refine.reset()
+                st.save()
+                log(f"recentered display {did}, offset {st.model.screens[did].model.bias.round(0).tolist()} pt")
+                self.show_hud({"kind": "done", "text": self.N.T("m_recenter")})
+            return
+        with st.lock:
+            n = len(st.calib_X)
+        if n < 30:
+            log(f"calibration failed: only {n} usable samples (is your face visible and lit?)")
+            self.show_hud({"kind": "cal_failed"})
+            st.load()
+            return
+        st.refit()
+        st.filter = OneEuro(st.args.min_cutoff, st.args.beta)
+        if st.refine:
+            st.refine.reset()
+        st.save()
+        log(f"calibrated with {n} samples:")
+        st.log_quality()
+        self.show_hud({"kind": "cal_done"})
+
+    def run(self):
+        self.root.mainloop()
+
+
+# ====================================================================== main
+def list_cameras():
+    for i in range(6):
+        cap = cv2.VideoCapture(i, cv2.CAP_AVFOUNDATION)
+        ok = cap.isOpened() and cap.read()[0]
+        print(f"camera {i}: {'ok' if ok else '-'}")
+        cap.release()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Gaze Bridge webcam eye tracker")
+    ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--list-cameras", action="store_true")
+    ap.add_argument("--calibrate", action="store_true", help="calibrate on start even if a calibration exists")
+    ap.add_argument("--cursor", choices=["off", "fixation", "follow"], default="off",
+                    help="move the mouse pointer with your gaze (fixation = jump to what you rest on)")
+    ap.add_argument("--gaze-scroll", action="store_true", help="look at a window's top/bottom edge to scroll")
+    ap.add_argument("--scroll-speed", type=int, default=14, help="pixels per frame while gaze-scrolling")
+    ap.add_argument("--no-overlay", dest="overlay", action="store_false", help="hide the red gaze ring")
+    ap.add_argument("--visual", choices=["glow", "ring", "none"], default="glow",
+                    help="glow: soft light that follows your gaze and snaps onto elements (default)")
+    ap.add_argument("--glow-color", default="#0a84ff", help="glow/highlight colour, e.g. #ff9f0a")
+    ap.add_argument("--preview", action="store_true", help="open the camera panel on start (also in the menu)")
+    ap.add_argument("--onboarding", action="store_true", help="show the welcome guide again")
+    ap.add_argument("--no-click-calibration", dest="click_calibration", action="store_false",
+                    help="don't learn from where you click")
+    ap.add_argument("--click-radius", type=float, default=260)
+    ap.add_argument("--ignore-app", action="append", default=[], help="bundle id whose fixations are ignored")
+    ap.add_argument("--composer-app", action="append",
+                    default=["com.anthropic.claudefordesktop", "com.apple.Terminal", "com.googlecode.iterm2"],
+                    help="apps whose text boxes are where you talk to Claude (ignored as targets)")
+    ap.add_argument("--fix-radius", type=float, default=110)
+    ap.add_argument("--fix-ms", type=int, default=280)
+    ap.add_argument("--target-ms", type=int, default=450, help="min fixation length to count as 'this'")
+    ap.add_argument("--crop-ms", type=int, default=700, help="screenshot fixations longer than this")
+    ap.add_argument("--pointer", choices=["hybrid", "eyes", "head"], default="hybrid",
+                    help="hybrid (default): eyes jump to an area, small head movements fine-tune; "
+                         "eyes: eyes only; head (opt-in): head picks the screen, pointer starts centred, "
+                         "head turns move it")
+    ap.add_argument("--head-range", type=float, default=8.0,
+                    help="degrees of head turn from centre to screen edge (smaller = more sensitive)")
+    ap.add_argument("--head-gain", type=float, default=1.0, help="how far small head movements move the pointer")
+    ap.add_argument("--jump-radius", type=float, default=170, help="eye movement (pt) that re-anchors the pointer")
+    ap.add_argument("--element-radius", type=float, default=160,
+                    help="gaze uncertainty (pt) below which single elements are picked")
+    ap.add_argument("--window-radius", type=float, default=450,
+                    help="gaze uncertainty (pt) below which windows are picked (above: whole screen)")
+    ap.add_argument("--conf-scale", type=float, default=0.5,
+                    help="how much to trust the calibration's error estimate (lower = bolder)")
+    ap.add_argument("--no-guidance", dest="guidance", action="store_false",
+                    help="don't show 'come closer / back to your usual position' hints")
+    ap.add_argument("--min-cutoff", type=float, default=0.4, help="lower = smoother but laggier")
+    ap.add_argument("--beta", type=float, default=0.003)
+    ap.add_argument("--alpha", type=float, default=1.0, help="ridge regularisation")
+    ap.add_argument("--no-head-motion", dest="head_motion", action="store_false",
+                    help="calibrate with a still head (faster, but only works from that position)")
+    ap.add_argument("--no-voice", dest="voice", action="store_false", help="disable push-to-talk")
+    ap.add_argument("--ask-key", default="right_option",
+                    choices=["right_option", "right_command", "right_shift", "right_control", "fn"],
+                    help="hold to talk to Claude about what you're looking at")
+    ap.add_argument("--command-key", default="right_command",
+                    choices=["right_option", "right_command", "right_shift", "right_control", "fn", "none"],
+                    help="hold to say a quick command (click, scroll, focus…) about what you're looking at")
+    ap.add_argument("--mic", help="part of the microphone's name (default: built-in, never virtual mics)")
+    ap.add_argument("--whisper-model", default="mlx-community/whisper-large-v3-turbo",
+                    help="MLX Whisper model (smaller/faster: mlx-community/whisper-small-mlx)")
+    ap.add_argument("--target-app", default="com.anthropic.claudefordesktop",
+                    help="bundle id of the app that receives your messages (Terminal: com.apple.Terminal)")
+    ap.add_argument("--no-auto-send", dest="auto_send", action="store_false",
+                    help="paste the message but let you press send")
+    ap.add_argument("--no-paste-images", dest="paste_images", action="store_false",
+                    help="don't paste the screenshots as images (paths are still in the text)")
+    ap.add_argument("--no-hands", dest="hands", action="store_false", help="no hand tracking (air writing, gestures)")
+    ap.add_argument("--gestures", action="store_true", help="start with hand gestures on (also in the menu)")
+    ap.add_argument("--phone-glance", action="store_true",
+                    help="start with 'look down at your phone = copy what you were reading' on")
+    ap.add_argument("--no-air-touch", dest="air_touch", action="store_false",
+                    help="don't use your hand as a finger on iPhone Mirroring")
+    ap.add_argument("--write-key", default="right_shift",
+                    choices=["right_option", "right_command", "right_shift", "right_control", "fn", "none"],
+                    help="hold to write in the air")
+    ap.add_argument("--mouse-as-gaze", action="store_true", help="test mode: the mouse pointer is the gaze")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+
+    if args.list_cameras:
+        if not ensure_camera_permission():
+            return
+        return list_cameras()
+
+    HOME.mkdir(parents=True, exist_ok=True)
+    if not macos.ax_trusted():
+        log("WARNING: no Accessibility permission — add your terminal app in System Settings → "
+            "Privacy & Security → Accessibility, then restart.")
+    AX.start()
+
+    st = State(args)
+    global VOICE, HANDS, WRITER
+    from . import voice
+    if args.hands:
+        try:
+            from .hands import Hands
+            HANDS = Hands(log)
+            HANDS.gestures = args.gestures
+            WRITER = Writer(st)
+        except Exception as e:
+            log("hand tracking unavailable:", repr(e), "(run ./setup.sh to get the hand model)")
+    if args.voice:
+        from . import actions
+        if voice.ensure_mic_permission(log):
+            args.mic_index, mic_name = voice.pick_microphone(args.mic)
+            args.home = str(HOME)
+            log(f"microphone: {mic_name}")
+            VOICE = actions.VoiceController(st, AX, args, log, take_crop, make_pin)
+            threading.Thread(target=VOICE.warm_up, daemon=True).start()
+    binds = {}
+    if VOICE is not None:
+        binds[args.ask_key] = "claude"
+        if args.command_key != "none":
+            binds[args.command_key] = "command"
+    if WRITER is not None and args.write_key != "none":
+        binds[args.write_key] = "write"
+    if binds:
+        def on_start(m):
+            WRITER.begin() if m == "write" else VOICE.begin(m)
+
+        def on_end(m):
+            WRITER.end() if m == "write" else VOICE.end(m)
+
+        def on_cancel(m):
+            WRITER.cancel() if m == "write" else VOICE.cancel(m)
+
+        hk = voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log)
+        if hk.start():
+            log("hotkeys: " + ", ".join(f"hold {k.replace('_', ' ')} = {v}" for k, v in binds.items()))
+    if args.mouse_as_gaze:
+        args.preview = False
+        args.cursor = st.cursor_mode = "off"
+        threading.Thread(target=mouse_loop, args=(st,), daemon=True).start()
+    else:
+        if not ensure_camera_permission():
+            return
+        cap = open_camera(args.camera)
+        if cap is None:
+            return
+        threading.Thread(target=camera_loop, args=(st, cap), daemon=True).start()
+    threading.Thread(target=worker_loop, args=(st,), daemon=True).start()
+    threading.Thread(target=iphone_watch, args=(st,), daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(st))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log(f"listening on http://127.0.0.1:{PORT}  (try: ./gazectl status)")
+
+    import signal
+    signal.signal(signal.SIGINT, lambda *a: os._exit(0))   # quiet Ctrl+C
+    ui = UI(st)
+    if not (HOME / "onboarded").exists() or args.onboarding:
+        ui.root.after(600, ui.show_onboarding)               # its last page offers calibration
+    elif not args.mouse_as_gaze and (args.calibrate or not st.model.ready):
+        ui.root.after(2500, lambda: st.ui_queue.put(("calibrate", "all")))
+    try:
+        ui.run()
+    except KeyboardInterrupt:
+        os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
