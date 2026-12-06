@@ -416,13 +416,28 @@ def key(keycode: int, cmd=False, shift=False):
 KEY_V, KEY_RETURN = 9, 36
 
 
-def paste_items(items: list, restore=True):
+def wait_front(bundle_id: str, timeout=1.5) -> bool:
+    """Wait until an app is in front."""
+    t = time.time()
+    while frontmost_app() != bundle_id:
+        if time.time() - t > timeout:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def paste_items(items: list, restore=True, only_in: str | None = None) -> bool:
     """Paste a sequence of things into the focused field via the clipboard:
-    ('image', path) or ('text', str). The previous clipboard text is restored."""
+    ('image', path) or ('text', str). The previous clipboard text is restored.
+    only_in: stop (and return False) as soon as that app isn't in front."""
     from AppKit import NSImage, NSPasteboard, NSPasteboardTypeString
     pb = NSPasteboard.generalPasteboard()
     old = pb.stringForType_(NSPasteboardTypeString)
+    done = True
     for kind, value in items:
+        if only_in and frontmost_app() != only_in:
+            done = False
+            break
         pb.clearContents()
         if kind == "image":
             img = NSImage.alloc().initWithContentsOfFile_(value)
@@ -438,6 +453,7 @@ def paste_items(items: list, restore=True):
         time.sleep(0.2)
         pb.clearContents()
         pb.setString_forType_(old, NSPasteboardTypeString)
+    return done
 
 
 def capture_display(d: dict, path: str, mark=None, max_width=1600):

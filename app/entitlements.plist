@@ -7,8 +7,6 @@
   <!-- numba / ctypes / MLX generate code at runtime -->
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
   <key>com.apple.security.cs.allow-jit</key><true/>
-  <!-- the launcher passes PYTHONHOME / PYTHONPATH to the bundled interpreter -->
-  <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
   <key>com.apple.security.device.camera</key><true/>
   <key>com.apple.security.device.audio-input</key><true/>
   <key>com.apple.security.automation.apple-events</key><true/>

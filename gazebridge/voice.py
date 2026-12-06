@@ -246,5 +246,6 @@ class Hotkeys:
 
     def _begin(self, code):
         if self.down and self.down[0] == code and not self.active:
-            self.active = self.codes[code]
-            self.on_start(self.active)
+            mode = self.active = self.codes[code]
+            if self.on_start(mode) is False and self.active == mode:
+                self.active = None      # didn't start (busy or off): releasing the key does nothing

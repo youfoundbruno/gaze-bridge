@@ -56,7 +56,11 @@ class VoiceController:
         self.take_crop, self.make_pin = take_crop, make_pin
         self.rec = Recorder(args.mic_index)
         self.stt = Transcriber(args.whisper_model)
-        self.busy = threading.Lock()
+        self.busy = threading.Lock()        # from key down until the message is sent
+        self._state = threading.Lock()
+        self._recording = False             # whoever clears it (end or cancel) owns the recording
+        self._started = threading.Event()   # begin() has finished, one way or the other
+        self._failed = False
         self.snapshot = None
         self.shots = Path(args.home) / "shots"
 
@@ -79,6 +83,10 @@ class VoiceController:
     def begin(self, mode: str, until_silence=False):
         if not self.busy.acquire(blocking=False):
             return False
+        self._started.clear()
+        self._failed = False
+        with self._state:
+            self._recording = True
         try:
             self.mode = mode
             gx, gy, level, sel = self._target()
@@ -92,12 +100,24 @@ class VoiceController:
             self.hud("listening", mode=mode)
             if until_silence:
                 threading.Thread(target=self._wait_silence, args=(mode,), daemon=True).start()
+            self._started.set()
             return True
         except Exception as e:
             self.log("could not start recording:", repr(e))
             self.hud("mic_error")
-            self.busy.release()
+            self.st.ui_queue.put(("lock", False))
+            self._failed = True
+            self._started.set()
+            if self._take():
+                self.busy.release()
             return False
+
+    def _take(self) -> bool:
+        """Claim the current recording. Only one caller gets it, so one recording is
+        never sent twice and the microphone is always released."""
+        with self._state:
+            was, self._recording = self._recording, False
+        return was
 
     def _target(self):
         """What you mean: the visibly selected element/window if there is one,
@@ -116,19 +136,26 @@ class VoiceController:
         self.rec.done.wait()
         self.end(mode)
 
-    def cancel(self, mode):
-        if not self.busy.locked():
-            return
-        self.rec.stop()
-        self.st.ui_queue.put(("lock", False))
-        self.hud("cancelled")
-        self.busy.release()
-
-    def end(self, mode):
-        if not self.busy.locked():
+    def cancel(self, mode=None, quiet=False):
+        if not self._take():
             return
         try:
+            self._started.wait(10)
+            self.rec.stop()
+            if not quiet and not self._failed:
+                self.hud("cancelled")
+        finally:
+            self.st.ui_queue.put(("lock", False))
+            self.busy.release()
+
+    def end(self, mode):
+        if not self._take():
+            return
+        try:
+            self._started.wait(10)
             audio = self.rec.stop()
+            if self._failed:
+                return
             sound("Pop")
             self.hud("transcribing")
             text, lang = self.stt.transcribe(audio)
@@ -227,20 +254,33 @@ class VoiceController:
         snap = self.snapshot
         snap["ready"].wait(6)
         msg = self.compose(text, lang, snap)
-        ok = self.ax.call({"cmd": "focus_composer", "bundle": self.args.target_app}).get("result")
-        if not ok:
-            self.log(f"couldn't find the message box of {self.args.target_app}; pasting into the front app")
+        app = self.args.target_app
+        found = self.ax.call({"cmd": "focus_composer", "bundle": app}).get("result")
+        if not macos.wait_front(app):       # never paste screenshots into some other app
+            return self._not_sent(msg, f"{app} isn't in front")
         time.sleep(0.25)
         items = []
         if self.args.paste_images:
             items += [("image", p) for p in (snap.get("zoom"), snap.get("window"), snap.get("full")) if p]
         items.append(("text", msg))
-        macos.paste_items(items)
-        if self.args.auto_send:
+        if not macos.paste_items(items, only_in=app):
+            return self._not_sent(msg, f"{app} lost focus while pasting")
+        send = self.args.auto_send and found      # message box not found: let the user check first
+        if send:
             time.sleep(0.4)
+            if macos.frontmost_app() != app:
+                return self._not_sent(msg, f"{app} lost focus before sending")
             macos.key(macos.KEY_RETURN)
-        self.hud("sent" if self.args.auto_send else "pasted", text=text)
-        self.log("sent to Claude:", msg.splitlines()[0][:80])
+        self.hud("sent" if send else "pasted", text=text)
+        self.log("sent:" if send else "pasted, not sent:", msg.splitlines()[0][:80])
+
+    def _not_sent(self, msg, why):
+        """The receiving app isn't there: keep the words on the clipboard instead."""
+        from .hands import copy_to_clipboard
+        copy_to_clipboard(msg)
+        sound("Basso")
+        self.log("not sent, copied to the clipboard:", why)
+        self.hud("not_sent")
 
     # ------------------------------------------------------------- commands
     def _phone_command(self, text, t):

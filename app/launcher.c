@@ -45,6 +45,13 @@ int main(int argc, char **argv) {
     setenv("PYTHONUNBUFFERED", "1", 1);
     setenv("PYTHONDONTWRITEBYTECODE", "1", 1);       /* keep the signed bundle unchanged */
     setenv("GAZE_BRIDGE_APP", bundle, 1);
+    /* Tcl/Tk otherwise looks in /Library/Frameworks/Python.framework, which only exists
+       on Macs with python.org's Python installed */
+    char tcl[PATH_MAX], tk[PATH_MAX];
+    snprintf(tcl, sizeof tcl, "%s/lib/tcl8.6", home);
+    snprintf(tk, sizeof tk, "%s/lib/tk8.6", home);
+    setenv("TCL_LIBRARY", tcl, 1);
+    setenv("TK_LIBRARY", tk, 1);
     unsetenv("PYTHONEXECUTABLE");
     unsetenv("__PYVENV_LAUNCHER__");
     const char *path = getenv("PATH");

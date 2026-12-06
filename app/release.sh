@@ -45,5 +45,5 @@ echo "Release: $ZIP"
 
 if [[ $1 == --publish ]]; then
   gh release create "v$VERSION" "$ZIP" --title "Gaze Bridge $VERSION" \
-    --notes "Signed and notarized build for Apple Silicon Macs (macOS 13 or later). Unzip, move Gaze Bridge to Applications and open it."
+    --notes "Signed and notarized build for Apple Silicon Macs (macOS 14 or later). Unzip, move Gaze Bridge to Applications and open it."
 fi

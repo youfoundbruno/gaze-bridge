@@ -3,8 +3,10 @@
 set -e
 cd "$(dirname "$0")"
 if [[ ! -x .venv/bin/python ]]; then
-  uv venv --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 .venv 2>/dev/null || uv venv .venv
-  uv pip install --python .venv/bin/python -r requirements.txt
+  uv venv --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 .venv 2>/dev/null || uv venv --python 3.11 .venv
+  # exact versions, in builds that run on macOS 14 and later (not just on this Mac's macOS)
+  MACOSX_DEPLOYMENT_TARGET=14.0 uv pip install --python .venv/bin/python \
+    --python-platform aarch64-apple-darwin --only-binary :all: -r requirements.lock
 fi
 mkdir -p models
 if [[ ! -f models/face_landmarker.task ]]; then

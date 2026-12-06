@@ -134,6 +134,7 @@ class State:
         self.preview_png = None
         self.paused = False
         self.stopped = False           # "Turn Off Camera": camera released, nothing runs
+        self.cam_problem = None        # None | "cam_denied" | "cam_missing"
         self.phone = PhoneGlance()     # look down at the phone -> copy to (Universal) clipboard
         self.phone_on = args.phone_glance
         self.phone_mirror = False      # glance at the phone -> open iPhone Mirroring instead
@@ -252,12 +253,21 @@ def ensure_camera_permission() -> bool:
     return bool(done["ok"])
 
 
+def camera_problem():
+    """Why the camera can't be opened right now, or None."""
+    import AVFoundation
+    AV = AVFoundation.AVCaptureDevice
+    if AV.authorizationStatusForMediaType_(AVFoundation.AVMediaTypeVideo) != 3:
+        return "cam_denied"
+    return None if AV.devicesWithMediaType_(AVFoundation.AVMediaTypeVideo) else "cam_missing"
+
+
 def open_camera(index: int):
     cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     if not cap.isOpened():
-        log("could not open camera", index, "(try --list-cameras, then --camera N)")
+        cap.release()
         return None
     log("camera open")
     return cap
@@ -282,26 +292,57 @@ def camera_loop(st: State, cap):
     was_down = False
     last_preview = 0.0
     scroll_since = None
+    idle = False                              # paused or stopped, mouse already let go
+    last_frame = time.time()
 
     while True:
+        if (st.stopped or st.paused) != idle:
+            idle = not idle
+            if HANDS is not None:
+                HANDS.palm_only = idle
+                if idle:
+                    HANDS.release()
+                    st.ui_queue.put(("drag", False))
+                    st.ui_queue.put(("press", None))
+            st.recent_samples.clear()         # stale samples would spoil a later recenter
         if st.stopped:
             if cap is not None:
                 cap.release()                 # the camera light goes off
                 cap = None
-                st.face, st.gaze, st.preview_png = False, None, None
                 log("camera off")
+            st.face, st.gaze, st.preview_png = False, None, None
             time.sleep(0.2)
             continue
         if cap is None:
-            cap = open_camera(st.args.camera)
+            problem = camera_problem()
+            if problem is None:
+                cap = open_camera(st.args.camera)
+                problem = None if cap is not None else "cam_missing"
+            if problem != st.cam_problem:
+                st.cam_problem = problem
+                if problem:
+                    log("no camera access: turn it on in System Settings → Privacy & Security → Camera"
+                        if problem == "cam_denied" else
+                        f"could not open camera {st.args.camera} (try --list-cameras, then --camera N)")
+                    hud(st, problem)
             if cap is None:
-                time.sleep(2.0)
+                st.face = False
+                for _ in range(20):           # look again in a few seconds
+                    if st.stopped:
+                        break
+                    time.sleep(0.2)
                 continue
+            last_frame = time.time()
         ok, frame = cap.read()
         if not ok:
+            if time.time() - last_frame > 5:  # unplugged, or taken away: start over
+                log("the camera stopped sending pictures")
+                cap.release()
+                cap = None
+                st.face, st.gaze = False, None
             time.sleep(0.05)
             continue
-        now = time.time()
+        now = last_frame = time.time()
         if st.paused:
             st.face = False
             if HANDS is not None and HANDS.gestures:     # an open palm resumes
@@ -693,7 +734,8 @@ def iphone_watch(st: State):
     while True:
         frame = None
         try:
-            if HANDS is not None and st.air_touch and not st.paused and iphone.is_front():
+            if HANDS is not None and st.air_touch and not st.paused and not st.stopped \
+                    and iphone.is_front():
                 frame = iphone.window_frame()
         except Exception:
             frame = None
@@ -745,7 +787,19 @@ def make_handler(st: State):
         def do_POST(self):
             self.do_GET()
 
+        def _from_web_page(self) -> bool:
+            """Any website can make your browser call 127.0.0.1. Only local tools (curl,
+            Shortcuts, the MCP server) may: refuse browsers, and any other host name
+            (DNS rebinding)."""
+            h = self.headers
+            host = (h.get("Host") or "").strip().lower()
+            return (host not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+                    or any(h.get(k) is not None for k in ("Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode"))
+                    or (h.get("User-Agent") or "").lower().startswith("mozilla/"))
+
         def do_GET(self):
+            if self._from_web_page():
+                return self._send({"error": "web pages can't control Gaze Bridge"}, 403)
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             path = u.path.rstrip("/") or "/status"
@@ -769,6 +823,8 @@ def make_handler(st: State):
                     fx = [f.to_json() for f in st.history
                           if f.committed and f.t_end >= cut and f.info and st.relevant(f)]
                 return self._send(fx[-int(q.get("limit", 30)):])
+            if st.stopped and path in ("/ask", "/command", "/write", "/pin", "/calibrate", "/recenter"):
+                return self._send({"error": "the camera is turned off (menu bar → Turn On Camera)"})
             if path in ("/ask", "/command"):
                 if VOICE is None:
                     return self._send({"error": "voice is off (started with --no-voice?)"})
@@ -844,6 +900,9 @@ class UI:
         "resumed": ("eye.circle.fill", "#30d158", "resumed", None, None, 1.6),
         "no_hands": ("hand.raised.slash.fill", "#ff9f0a", "no_hands", None, None, 2.4),
         "wand_on": ("wand.and.rays", "#bf5af2", "wand_on", "wand_sub", None, 2.6),
+        "cam_denied": ("video.slash.fill", "#ff9f0a", "cam_denied", "cam_denied_sub", None, 10.0),
+        "cam_missing": ("video.slash.fill", "#ff9f0a", "cam_missing", "cam_missing_sub", None, 10.0),
+        "not_sent": ("doc.on.clipboard", "#ff9f0a", "not_sent", "not_sent_sub", None, 5.0),
         "camera_off": ("video.slash.fill", "#8e8e93", "camera_off", "camera_off_sub", None, 3.0),
         "camera_on": ("video.fill", "#30d158", "camera_on", "camera_on_sub", None, 2.5),
         "demo_on": ("record.circle", "#ff453a", "demo_on", "demo_on_sub", None, 3.5),
@@ -903,10 +962,12 @@ class UI:
         self._drag_since = None
         self.bold = False
         self._load_settings()
-        if st.args.preview or self._cfg.get("camera"):       # reopen the panels you left open
+        if st.stopped:                                       # left off last time: stays off
+            self._cam_was_shown = bool(st.args.preview or self._cfg.get("camera"))
+        elif st.args.preview or self._cfg.get("camera"):     # reopen the panels you left open
             self.camera.toggle(True, d=N.active_display(st))
             st.args.preview = self.camera.shown
-        if self._cfg.get("desk"):
+        if self._cfg.get("desk") and not st.stopped:
             self.desk.toggle(True, d=N.active_display(st))
         self.onboarding = None
         self._icon_t = 0.0
@@ -949,7 +1010,8 @@ class UI:
                    hints=st.conf.guidance, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
-                   login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown)
+                   login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
+                   off=st.stopped)
         try:
             self.SETTINGS.write_text(json.dumps(cfg, indent=1))
         except Exception:
@@ -969,6 +1031,8 @@ class UI:
 
     def __do_cmd(self, name):
         st = self.st
+        if st.stopped and name in ("camera", "desk", "pause", "recenter", "recalibrate"):
+            return self.show_hud({"kind": "camera_off"})
         if name == "glow" and self.glow:
             self.glow.toggle()
         elif name == "glow":
@@ -1007,6 +1071,10 @@ class UI:
         elif name == "stop":
             st.stopped = not st.stopped
             if st.stopped:
+                if VOICE is not None:              # the microphone goes off too
+                    threading.Thread(target=VOICE.cancel, kwargs=dict(quiet=True), daemon=True).start()
+                if self.calib is not None:
+                    self._calib_finish(cancel=True)
                 self._cam_was_shown = self.camera.shown
                 self.camera.toggle(False)
                 self.desk.toggle(False)
@@ -1070,6 +1138,8 @@ class UI:
         st, T, m = self.st, self.N.T, self.menu
         if st.stopped:
             status = T("m_off")
+        elif st.cam_problem:
+            status = T(st.cam_problem)
         elif self.paused:
             status = T("m_paused")
         elif not st.face:
@@ -1352,9 +1422,11 @@ class UI:
 
     # ------------------------------------------------------------- calibration
     def start_calibration(self, which):
+        st = self.st
         if self.calib is not None:
             return
-        st = self.st
+        if st.stopped or st.cam_problem:
+            return self.show_hud({"kind": "camera_off" if st.stopped else st.cam_problem})
         st.displays = macos.displays()
         self.show_guide(None)
         self.pill.hide()
@@ -1602,11 +1674,11 @@ def main():
     if binds:
         def on_start(m):
             if st.stopped:                     # everything is off: keys do nothing
-                return
-            WRITER.begin() if m == "write" else VOICE.begin(m)
+                return False
+            return WRITER.begin() if m == "write" else VOICE.begin(m)
 
         def on_end(m):
-            if st.stopped:
+            if st.stopped and m == "write":
                 return
             WRITER.end() if m == "write" else VOICE.end(m)
 
@@ -1621,12 +1693,14 @@ def main():
         args.cursor = st.cursor_mode = "off"
         threading.Thread(target=mouse_loop, args=(st,), daemon=True).start()
     else:
-        if not ensure_camera_permission():
-            return
-        cap = open_camera(args.camera)
-        if cap is None:
-            return
-        threading.Thread(target=camera_loop, args=(st, cap), daemon=True).start()
+        try:                                # "Turn Off Camera" survives a restart
+            st.stopped = bool(json.loads(UI.SETTINGS.read_text()).get("off"))
+        except Exception:
+            pass
+        if not st.stopped:
+            ensure_camera_permission()
+        # No camera or no permission: keep running, say so, and start when there is one.
+        threading.Thread(target=camera_loop, args=(st, None), daemon=True).start()
     threading.Thread(target=worker_loop, args=(st,), daemon=True).start()
     threading.Thread(target=iphone_watch, args=(st,), daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(st))
@@ -1639,7 +1713,7 @@ def main():
     ui = UI(st)
     if not (HOME / "onboarded").exists() or args.onboarding:
         ui.root.after(600, ui.show_onboarding)               # its last page offers calibration
-    elif not args.mouse_as_gaze and (args.calibrate or not st.model.ready):
+    elif not args.mouse_as_gaze and not st.stopped and (args.calibrate or not st.model.ready):
         ui.root.after(2500, lambda: st.ui_queue.put(("calibrate", "all")))
     try:
         ui.run()

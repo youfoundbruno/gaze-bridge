@@ -12,7 +12,7 @@
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-PYFW=/Library/Frameworks/Python.framework/Versions/3.11
+PYFW=${GAZE_PYTHON_FRAMEWORK:-/Library/Frameworks/Python.framework/Versions/3.11}
 APP="$ROOT/build/Gaze Bridge.app"
 C="$APP/Contents"
 PY="$C/Resources/python"
@@ -25,7 +25,7 @@ IDENTITY=${GAZE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk 
 echo "• Layout"
 rm -rf "$APP"
 mkdir -p "$C/MacOS" "$C/Resources/app"
-clang -O2 -Wall -mmacosx-version-min=13.0 -o "$C/MacOS/Gaze Bridge" app/launcher.c
+clang -O2 -Wall -mmacosx-version-min=14.0 -o "$C/MacOS/Gaze Bridge" app/launcher.c
 .venv/bin/python app/make_icon.py "$C/Resources/AppIcon.icns" >/dev/null
 cat > "$C/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -39,7 +39,7 @@ cat > "$C/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

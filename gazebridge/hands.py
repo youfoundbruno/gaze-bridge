@@ -46,6 +46,7 @@ class Hands:
         self.lm = vision.HandLandmarker.create_from_options(opts)
         self.lock = threading.Lock()
         self.gestures = False
+        self.palm_only = False   # while paused: only the open palm (resume) counts
         self.writing = False
         self.strokes: list[list[tuple[float, float]]] = []
         self.tip = None          # pad coords 0..1 (None = no hand)
@@ -77,6 +78,13 @@ class Hands:
     @property
     def active(self):
         return self.writing or self.gestures or self.touch_frame is not None
+
+    def release(self):
+        """Let go of the mouse (camera thread, when tracking pauses or stops)."""
+        self.wand.stop()
+        self.air.update(None, None, False)
+        self._touch_pinch = self._wand_pinch = False
+        self._wand_arm = self._vee_since = self._pinch_t = None
 
     # ------------------------------------------------------------- writing
     def begin_write(self):
@@ -244,6 +252,16 @@ class Hands:
         point = index and not middle and not ring and not pinky
         vee = index and middle and not ring and not pinky
         thumbs_up = not any(ext) and thumb_out and h[4].y < min(h[i].y for i in (6, 10, 14, 18)) - 0.04
+
+        if self.palm_only:
+            if palm:
+                self._palm_since = self._palm_since or now
+                if now - self._palm_since > 1.0:
+                    ev.append(("palm", None))
+                    self._palm_since = now + 2.0
+            else:
+                self._palm_since = None
+            return ev
 
         # ---- wand: knuckle-anchored so pinching doesn't move the pointer
         wx, wy = 1 - h[5].x, h[5].y

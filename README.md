@@ -47,7 +47,7 @@ webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► 
 ## Requirements
 
 - A Mac with **Apple Silicon** (M1 or later) — on-device speech recognition uses MLX.
-- **macOS 13** or later (the Liquid Glass look needs macOS 26; older versions get a
+- **macOS 14** or later (the Liquid Glass look needs macOS 26; older versions get a
   frosted fallback).
 - A webcam (the built-in one works; one on top of the screen you look at works best).
 - About **4 GB** free: 1.8 GB for the app and 1.6 GB for the speech model, downloaded on
@@ -72,7 +72,7 @@ cd gaze-bridge
 
 `setup.sh` needs [uv](https://docs.astral.sh/uv/) and **Python 3.11 from
 [python.org](https://www.python.org/downloads/macos/)** (the app bundles that framework
-build). It creates `.venv` with the packages in `requirements.txt` and downloads the
+build). It creates `.venv` with the exact versions in `requirements.lock` and downloads the
 MediaPipe face (3.7 MB) and hand (7.5 MB) models from Google.
 
 When run from a terminal, macOS asks for permissions for that terminal app: **Camera**,
@@ -222,7 +222,7 @@ Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows 
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to Claude.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
-- **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -s 'localhost:47800/menu?cmd=stop'` toggles it.
+- **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. It stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -s 'localhost:47800/menu?cmd=stop'` toggles it.
 - **Open at Login** (app only): starts Gaze Bridge when you log in. It's on after the first launch; switch it off in the menu.
 
 ## Experiments: hands and phone
@@ -275,6 +275,7 @@ any other language. Let go when you're done. The tracker then:
    with a red ring;
 2. transcribes what you said on your Mac with Whisper (MLX on Apple Silicon);
 3. focuses Claude's message box, pastes both images and the message, and sends it.
+   If Claude isn't open, nothing is pasted anywhere: your message is put on the clipboard.
 
 The message includes the app, window, element, URL and nearby text.
 
@@ -342,7 +343,8 @@ From a terminal, the same commands are `./gazectl status|target|pin|recenter|cal
 
 Video, audio and transcripts stay on your Mac. Nothing is sent anywhere unless you send
 it to Claude yourself (push-to-talk pastes into Claude's message box) or Claude asks the
-local MCP server for your gaze target. Calibration and settings live in `~/.gaze-bridge/`.
+local MCP server for your gaze target. The local server only answers tools on your Mac
+(curl, Shortcuts, the MCP server) and refuses requests from web pages. Calibration and settings live in `~/.gaze-bridge/`.
 
 ## Project layout
 
