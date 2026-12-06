@@ -16,7 +16,7 @@ import objc
 import Quartz as Q
 from AppKit import (
     NSApp, NSApplication, NSBackingStoreBuffered, NSBitmapImageRep, NSColor, NSFont,
-    NSImage, NSImageSymbolConfiguration, NSImageView, NSLocale, NSMakeRect, NSMenu,
+    NSImage, NSImageSymbolConfiguration, NSImageView, NSLocale, NSMakeRect, NSMenu, NSPasteboard, NSPasteboardNameDrag,
     NSMenuItem, NSPanel, NSProgressIndicator, NSScreen, NSStatusBar, NSTextField,
     NSView, NSVisualEffectView, NSWindow, NSAnimationContext, NSFontWeightSemibold,
     NSFontWeightRegular, NSFontWeightBold, NSFontWeightMedium,
@@ -31,6 +31,7 @@ except ImportError:          # older macOS: fall back to the classic blur
 PANEL_NONACTIVATING = 1 << 7
 BORDERLESS = 0
 LEVEL_HUD = 1002
+LEVEL_DROP = 102         # above the Dock, below macOS's drag layer (500): drags ignore windows above it
 # 0 = hidden from screenshots/screen sharing (default); GAZE_GLOW_SHAREABLE=1 to capture them
 SHARING = 1 if os.environ.get("GAZE_GLOW_SHAREABLE") else 0
 APP_PATH = os.environ.get("GAZE_BRIDGE_APP")      # set when running as Gaze Bridge.app
@@ -870,7 +871,7 @@ class HandCoach:
 
 # ============================================================== drop on iPhone
 class DropView(NSView):
-    """Accepts files, links and text dragged onto it (by mouse or by the hand wand)."""
+    """Accepts files and links dragged onto it (by mouse or by the hand wand)."""
     on_drop = None
     on_hover = None
 
@@ -890,12 +891,8 @@ class DropView(NSView):
         return True
 
     def performDragOperation_(self, info):
-        from AppKit import NSPasteboardURLReadingFileURLsOnlyKey
-        from Foundation import NSString
         pb = info.draggingPasteboard()
         items = list(pb.readObjectsForClasses_options_([NSURL], {}) or [])
-        if not items:
-            items = [str(t) for t in (pb.readObjectsForClasses_options_([NSString], {}) or [])]
         if self.on_hover:
             self.on_hover(False)
         if self.on_drop and items:
@@ -903,16 +900,30 @@ class DropView(NSView):
         return bool(items)
 
 
+def drag_count() -> int:
+    """Goes up each time any app starts a drag with content."""
+    return NSPasteboard.pasteboardWithName_(NSPasteboardNameDrag).changeCount()
+
+
+def drag_has_item() -> bool:
+    """Is what's being dragged something AirDrop can send (a file or a link)? Looks at
+    the kind only, never the content. Moving a window or selecting text isn't a match."""
+    types = NSPasteboard.pasteboardWithName_(NSPasteboardNameDrag).types() or []
+    return any(t in types for t in ("public.file-url", "public.url"))
+
+
 class DropZone:
     """A glass target near the bottom of the screen: drop on it to AirDrop to your iPhone."""
     W, H = 300, 92
 
     def __init__(self, main_h, on_drop):
-        from AppKit import NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypeURL
+        from AppKit import NSPasteboardTypeFileURL, NSPasteboardTypeURL
         self.main_h = main_h
         p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, self.W, self.H), BORDERLESS | PANEL_NONACTIVATING, NSBackingStoreBuffered, False)
-        p.setLevel_(LEVEL_HUD)
+        p.setLevel_(LEVEL_DROP)
+        p.setIgnoresMouseEvents_(False)       # the glass is see-through: still catch drops on it
+        p.setHidesOnDeactivate_(False)
         p.setOpaque_(False)
         p.setBackgroundColor_(NSColor.clearColor())
         p.setHasShadow_(True)
@@ -921,7 +932,7 @@ class DropZone:
         p.setAlphaValue_(0.0)
         glass, _ = glass_view(NSMakeRect(0, 0, self.W, self.H), self.H / 2)
         host = DropView.alloc().initWithFrame_(NSMakeRect(0, 0, self.W, self.H))
-        host.registerForDraggedTypes_([NSPasteboardTypeFileURL, NSPasteboardTypeURL, NSPasteboardTypeString])
+        host.registerForDraggedTypes_([NSPasteboardTypeFileURL, NSPasteboardTypeURL])
         host.on_drop = on_drop
         host.on_hover = self._hover
         host.setWantsLayer_(True)
@@ -958,6 +969,7 @@ class DropZone:
     def show(self, d):
         x = d["x"] + d["w"] / 2 - self.W / 2
         y = d["y"] + d["h"] - self.H - 70
+        NSObject.cancelPreviousPerformRequestsWithTarget_(self.panel)     # a hide still fading out
         self.panel.setFrame_display_(cocoa_rect(self.main_h, x, y, self.W, self.H), True)
         self.panel.orderFrontRegardless()
         NSAnimationContext.beginGrouping()
@@ -979,12 +991,17 @@ class DropZone:
         self.panel.performSelector_withObject_afterDelay_("orderOut:", None, 0.3)
 
 
+_AIRDROP = None       # kept while its sheet is open
+
+
 def airdrop(items) -> bool:
-    """Open the AirDrop sheet for files (NSURL), links or text."""
+    """Open the AirDrop sheet for files or links (NSURL)."""
+    global _AIRDROP
     from AppKit import NSSharingService, NSSharingServiceNameSendViaAirDrop
     svc = NSSharingService.sharingServiceNamed_(NSSharingServiceNameSendViaAirDrop)
     if svc is None or not svc.canPerformWithItems_(items):
         return False
+    _AIRDROP = svc
     NSApp.activateIgnoringOtherApps_(True)
     svc.performWithItems_(items)
     return True

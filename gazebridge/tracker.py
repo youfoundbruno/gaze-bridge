@@ -960,6 +960,7 @@ class UI:
         self.coach = N.HandCoach(self.main_h, (Wand.REGION_X, Wand.REGION_Y))
         self.coach_on = True
         self._drag_since = None
+        self._drag_base = N.drag_count()
         self.bold = False
         self._load_settings()
         if st.stopped:                                       # left off last time: stays off
@@ -1383,7 +1384,10 @@ class UI:
             key, self.guide_key = self.guide_key, None     # follow you to the screen you look at
             self.show_guide(key)
         self._tick_coach()
-        if self._drag_since and not self.drop.visible and time.time() - self._drag_since > 0.35:
+        if HANDS is not None and HANDS.wand.on and not HANDS.wand.down:
+            self._drag_base = self.N.drag_count()      # so the next change is this drag
+        if self._drag_since and not self.drop.visible and time.time() - self._drag_since > 0.35 \
+                and self.N.drag_count() != self._drag_base and self.N.drag_has_item():
             d = macos.display_at(*macos.mouse_location(), st.displays) or self.N.active_display(st)
             self.drop.show(d)
         if self.ink.visible and HANDS is not None:
