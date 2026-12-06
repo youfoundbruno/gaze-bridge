@@ -887,8 +887,11 @@ class UI:
         self._drag_since = None
         self.bold = False
         self._load_settings()
-        if st.args.preview:
+        if st.args.preview or self._cfg.get("camera"):       # reopen the panels you left open
             self.camera.toggle(True, d=N.active_display(st))
+            st.args.preview = self.camera.shown
+        if self._cfg.get("desk"):
+            self.desk.toggle(True, d=N.active_display(st))
         self.onboarding = None
         self._icon_t = 0.0
         self.root.after(16, self.tick)
@@ -906,6 +909,7 @@ class UI:
             cfg = json.loads(self.SETTINGS.read_text())
         except Exception:
             cfg = {}
+        self._cfg = cfg
         st = self.st
         if self.glow:
             self.glow.visible = cfg.get("glow", True)
@@ -929,7 +933,7 @@ class UI:
                    hints=st.conf.guidance, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
-                   login=self.N.login_enabled())
+                   login=self.N.login_enabled(), camera=self.camera.shown, desk=self.desk.shown)
         try:
             self.SETTINGS.write_text(json.dumps(cfg, indent=1))
         except Exception:
