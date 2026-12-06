@@ -231,7 +231,7 @@ All of these use the same webcam and stay on your Mac.
 - **Write in the air:** hold **right ⇧**. A glass writing pad appears. Pinch your thumb and index finger to put the pen down, write, and open your fingers to lift it. When you let go of ⇧, Apple's on-device handwriting recognition reads it and types the text where your cursor is. Big letters, one or two words at a time, work best. `--write-key none` turns it off.
 - **Hand gestures** (menu → Hand Gestures, or `--gestures`):
   - **point** with your index finger to turn on the **wand**: the real pointer follows your hand across every screen;
-  - with the wand on, **pinch** presses, **move** drags and **release** drops. You can drag files and windows between screens, or onto iPhone Mirroring;
+  - with the wand on, a quick **pinch** (under 1 s) clicks, and two or three quick pinches are a **double or triple click** on the same spot. **Pinch and hold** 1 s, then move and release, to drag. You can drag files and windows between screens, or onto iPhone Mirroring;
   - a quick **pinch** without the wand clicks the element your eyes selected;
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - an **open palm** held for a second pauses or resumes;

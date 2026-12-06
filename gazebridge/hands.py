@@ -350,6 +350,7 @@ class Wand:
         self.p = None
         self.f = OneEuro(0.8, 0.004)
         self.src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
+        self.last_click = None   # (time, point, count): for double and triple clicks
         self.refresh()
 
     def refresh(self):
@@ -358,6 +359,11 @@ class Wand:
         xs = [d["x"] for d in self.displays] + [d["x"] + d["w"] for d in self.displays]
         ys = [d["y"] for d in self.displays] + [d["y"] + d["h"] for d in self.displays]
         self.box = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+        try:
+            from AppKit import NSEvent
+            self.dbl = float(NSEvent.doubleClickInterval())
+        except Exception:
+            self.dbl = 0.5
 
     def start(self):
         self.on, self.f = True, OneEuro(0.8, 0.004)
@@ -368,9 +374,26 @@ class Wand:
             self._post(self.Q.kCGEventLeftMouseUp, self.p)
         self.on, self.down, self.pending = False, False, None
 
-    def _post(self, t, p):
-        self.Q.CGEventPost(self.Q.kCGHIDEventTap,
-                           self.Q.CGEventCreateMouseEvent(self.src, t, p, self.Q.kCGMouseButtonLeft))
+    def _post(self, t, p, count=1):
+        e = self.Q.CGEventCreateMouseEvent(self.src, t, p, self.Q.kCGMouseButtonLeft)
+        if count > 1:
+            self.Q.CGEventSetIntegerValueField(e, self.Q.kCGMouseEventClickState, count)
+        self.Q.CGEventPost(self.Q.kCGHIDEventTap, e)
+
+    def _click(self, anchor, now):
+        """A click; quick repeats near the last one become a double / triple click at
+        exactly the same spot (the hand drifts a little between pinches)."""
+        count = 1
+        if self.last_click is not None:
+            t, q, n = self.last_click
+            # the camera adds ~0.2 s of lag to each pinch, so allow a little more than macOS's interval
+            if now - t <= self.dbl + 0.35 and abs(anchor[0] - q[0]) + abs(anchor[1] - q[1]) < 60:
+                count, anchor = min(n + 1, 3), q
+        self._post(self.Q.kCGEventMouseMoved, anchor)
+        self._post(self.Q.kCGEventLeftMouseDown, anchor, count)
+        self._post(self.Q.kCGEventLeftMouseUp, anchor, count)
+        self.last_click = (now, anchor, count)
+        return anchor, count
 
     def update(self, x, y, pinched, now):
         from . import macos
@@ -389,6 +412,9 @@ class Wand:
         if pinched and self.pending is None and not self.down:
             # Pinching moves the hand a little: anchor where the pointer was just before.
             anchor = next((q for t, q in self.hist if now - t <= 0.15), p)
+            lc = self.last_click
+            if lc and now - lc[0] <= self.dbl + 0.35 and abs(anchor[0] - lc[1][0]) + abs(anchor[1] - lc[1][1]) < 60:
+                anchor = lc[1]
             self.pending = (now, anchor)
             self._post(Q.kCGEventMouseMoved, anchor)
             self.p = anchor
@@ -396,8 +422,7 @@ class Wand:
         if self.pending is not None:
             t0, anchor = self.pending
             if not pinched:                       # released within HOLD_S: a click
-                self._post(Q.kCGEventLeftMouseDown, anchor)
-                self._post(Q.kCGEventLeftMouseUp, anchor)
+                anchor, self.clicks = self._click(anchor, now)
                 self.pending = None
                 self.p = anchor
                 return "click"
