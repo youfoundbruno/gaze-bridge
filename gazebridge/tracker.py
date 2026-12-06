@@ -1521,7 +1521,7 @@ def main():
 
     HOME.mkdir(parents=True, exist_ok=True)
     if not macos.ax_trusted():
-        log("WARNING: no Accessibility permission — add your terminal app in System Settings → "
+        log("WARNING: no Accessibility permission — turn on " + ("Gaze Bridge" if os.environ.get("GAZE_BRIDGE_APP") else "your terminal app") + " in System Settings → "
             "Privacy & Security → Accessibility, then restart.")
     AX.start()
 
