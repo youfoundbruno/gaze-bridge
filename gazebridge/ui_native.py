@@ -108,6 +108,9 @@ S = {
         m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Position Hints", m_cursor="Pointer Follows Gaze",
         m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…",
         m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
+        m_turn_off="Turn Off Camera", m_turn_on="Turn On Camera", m_off="Camera off — nothing is running",
+        camera_off="Camera off", camera_off_sub="Gaze Bridge is idle. Turn it back on from the menu bar",
+        camera_on="Camera on", camera_on_sub="Following your eyes again",
         m_camera="Show Camera", m_howto="How Gaze Bridge Works…", m_pause="Pause Tracking",
         m_quit="Quit Gaze Bridge",
         cal_title="Calibration", cal_intro="Keep your eyes on each dot until it fades.",
@@ -189,6 +192,9 @@ S = {
         m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Dicas de posição", m_cursor="Ponteiro segue o olhar",
         m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
+        m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — nada a correr",
+        camera_off="Câmara desligada", camera_off_sub="O Gaze Bridge está parado. Ligue-o de novo na barra de menus",
+        camera_on="Câmara ligada", camera_on_sub="A seguir o olhar outra vez",
         m_camera="Mostrar câmara", m_howto="Como funciona o Gaze Bridge…", m_pause="Pausar",
         m_quit="Sair do Gaze Bridge",
         cal_title="Calibração", cal_intro="Mantenha os olhos em cada ponto até desaparecer.",
@@ -1113,6 +1119,7 @@ class MenuController(NSObject):
     def toggleTouch_(self, s): self.app.cmd("air_touch")
     def togglePhoneMirror_(self, s): self.app.cmd("phone_mirror")
     def togglePause_(self, s): self.app.cmd("pause")
+    def toggleStop_(self, s): self.app.cmd("stop")
     def recenter_(self, s): self.app.cmd("recenter")
     def recalibrate_(self, s): self.app.cmd("recalibrate")
     def howto_(self, s): self.app.cmd("onboarding")
@@ -1144,6 +1151,7 @@ class MenuBar:
             "Gaze Bridge", {"NSFont": NSFont.systemFontOfSize_weight_(13, NSFontWeightBold)}))
         self.status = add("", enabled=False, icon="eye")
         self.detail = add("", enabled=False, icon="scope")
+        self.i_stop = add(T("m_turn_off"), "toggleStop:", icon="video.slash")
         m.addItem_(NSMenuItem.separatorItem())
         add(T("m_talk"), enabled=False, icon="waveform")
         add(T("m_cmd"), enabled=False, icon="command")
@@ -1201,7 +1209,7 @@ class MenuBar:
 
     def set_icon(self, state):
         name = {"idle": "eye", "listening": "waveform.circle.fill", "busy": "ellipsis.circle",
-                "paused": "eye.slash", "noface": "eye.trianglebadge.exclamationmark"}.get(state, "eye")
+                "paused": "eye.slash", "off": "video.slash", "noface": "eye.trianglebadge.exclamationmark"}.get(state, "eye")
         img = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, "Gaze Bridge")
         if img is None:
             img = NSImage.imageWithSystemSymbolName_accessibilityDescription_("eye", "Gaze Bridge")

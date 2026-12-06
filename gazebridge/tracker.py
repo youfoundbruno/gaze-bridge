@@ -133,6 +133,7 @@ class State:
         self.scroll_on = args.gaze_scroll
         self.preview_png = None
         self.paused = False
+        self.stopped = False           # "Turn Off Camera": camera released, nothing runs
         self.phone = PhoneGlance()     # look down at the phone -> copy to (Universal) clipboard
         self.phone_on = args.phone_glance
         self.phone_mirror = False      # glance at the phone -> open iPhone Mirroring instead
@@ -283,6 +284,19 @@ def camera_loop(st: State, cap):
     scroll_since = None
 
     while True:
+        if st.stopped:
+            if cap is not None:
+                cap.release()                 # the camera light goes off
+                cap = None
+                st.face, st.gaze, st.preview_png = False, None, None
+                log("camera off")
+            time.sleep(0.2)
+            continue
+        if cap is None:
+            cap = open_camera(st.args.camera)
+            if cap is None:
+                time.sleep(2.0)
+                continue
         ok, frame = cap.read()
         if not ok:
             time.sleep(0.05)
@@ -830,6 +844,8 @@ class UI:
         "resumed": ("eye.circle.fill", "#30d158", "resumed", None, None, 1.6),
         "no_hands": ("hand.raised.slash.fill", "#ff9f0a", "no_hands", None, None, 2.4),
         "wand_on": ("wand.and.rays", "#bf5af2", "wand_on", "wand_sub", None, 2.6),
+        "camera_off": ("video.slash.fill", "#8e8e93", "camera_off", "camera_off_sub", None, 3.0),
+        "camera_on": ("video.fill", "#30d158", "camera_on", "camera_on_sub", None, 2.5),
         "demo_on": ("record.circle", "#ff453a", "demo_on", "demo_on_sub", None, 3.5),
         "demo_off": ("eye.slash", "#8e8e93", "demo_off", "demo_off_sub", None, 3.0),
         "desk_none": ("iphone.gen3", "#ff9f0a", "desk_none", "desk_none_sub", None, 4.0),
@@ -933,7 +949,7 @@ class UI:
                    hints=st.conf.guidance, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
-                   login=self.N.login_enabled(), camera=self.camera.shown, desk=self.desk.shown)
+                   login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown)
         try:
             self.SETTINGS.write_text(json.dumps(cfg, indent=1))
         except Exception:
@@ -988,6 +1004,25 @@ class UI:
             if self.paused:
                 st.gaze = None
                 self.show_guide(None)
+        elif name == "stop":
+            st.stopped = not st.stopped
+            if st.stopped:
+                self._cam_was_shown = self.camera.shown
+                self.camera.toggle(False)
+                self.desk.toggle(False)
+                if HANDS is not None:
+                    if HANDS.wand.on:
+                        HANDS.wand.stop()          # never leave the mouse button held down
+                    if HANDS.writing:
+                        HANDS.end_write()
+                        st.ui_queue.put(("ink", False))
+                st.gaze = None
+                self.show_guide(None)
+                self.show_hud({"kind": "camera_off"})
+            else:
+                if getattr(self, "_cam_was_shown", False):
+                    self.camera.toggle(True, d=self.N.active_display(st))
+                self.show_hud({"kind": "camera_on"})
         elif name == "recenter":
             if st.headptr is not None:
                 st.headptr.recenter()
@@ -1033,7 +1068,9 @@ class UI:
 
     def refresh_menu(self):
         st, T, m = self.st, self.N.T, self.menu
-        if self.paused:
+        if st.stopped:
+            status = T("m_off")
+        elif self.paused:
             status = T("m_paused")
         elif not st.face:
             status = "No face in view" if self.N.ui_language() == "en" else "Sem cara à vista"
@@ -1052,6 +1089,10 @@ class UI:
         m.i_cursor.setState_(on(st.cursor_mode != "off"))
         m.i_scroll.setState_(on(st.scroll_on))
         m.i_camera.setState_(on(self.camera.shown))
+        m.i_stop.setTitle_(T("m_turn_on") if st.stopped else T("m_turn_off"))
+        m.i_stop.setImage_(self.N.symbol("video.fill" if st.stopped else "video.slash", 13, self.N.NSFontWeightRegular))
+        for it in (m.i_camera, m.i_desk, m.i_pause):
+            it.setEnabled_(not st.stopped)
         m.i_desk.setState_(on(self.desk.shown))
         m.i_demo.setState_(on(getattr(self, "demo", False)))
         if m.i_login is not None:
@@ -1153,7 +1194,7 @@ class UI:
         if key == self.guide_key:
             return
         self.guide_key = key
-        if not key or key not in self.GUIDE or self.calib is not None or self.paused:
+        if not key or key not in self.GUIDE or self.calib is not None or self.paused or self.st.stopped:
             self.guide.hide()
             return
         icon, title, sub = self.GUIDE[key]
@@ -1252,7 +1293,7 @@ class UI:
         except Exception as e:
             log("ui error:", repr(e))
 
-        hide = self.calib is not None or self.paused
+        hide = self.calib is not None or self.paused or st.stopped
         if self.glow:
             try:
                 self.glow.update(None if hide else st.gaze, st.screen, st.detector.cur, hidden=hide,
@@ -1289,7 +1330,7 @@ class UI:
         now = time.time()
         if now - self._icon_t > 0.4:
             self._icon_t = now
-            state = ("paused" if self.paused else "listening" if self.listening
+            state = ("off" if st.stopped else "paused" if self.paused else "listening" if self.listening
                      else "noface" if not st.face and not st.args.mouse_as_gaze else "idle")
             if state != getattr(self, "_icon_state", None):
                 self._icon_state = state
@@ -1299,7 +1340,7 @@ class UI:
     def _tick_coach(self):
         """Hand guide: visible while gestures/wand/writing are on and a hand was seen
         in the last few seconds (or when one is needed but missing)."""
-        if HANDS is None or not self.coach_on or not (HANDS.gestures or HANDS.writing):
+        if HANDS is None or not self.coach_on or not (HANDS.gestures or HANDS.writing) or self.st.stopped:
             return self.coach.hide()
         stt = HANDS.status
         recent = time.time() - stt.get("t", 0) < 4.0
@@ -1560,9 +1601,13 @@ def main():
         binds[args.write_key] = "write"
     if binds:
         def on_start(m):
+            if st.stopped:                     # everything is off: keys do nothing
+                return
             WRITER.begin() if m == "write" else VOICE.begin(m)
 
         def on_end(m):
+            if st.stopped:
+                return
             WRITER.end() if m == "write" else VOICE.end(m)
 
         def on_cancel(m):

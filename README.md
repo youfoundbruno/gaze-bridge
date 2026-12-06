@@ -222,6 +222,7 @@ Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows 
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to Claude.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
+- **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -s 'localhost:47800/menu?cmd=stop'` toggles it.
 - **Open at Login** (app only): starts Gaze Bridge when you log in. It's on after the first launch; switch it off in the menu.
 
 ## Experiments: hands and phone
