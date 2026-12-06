@@ -61,6 +61,8 @@ class Hands:
         self.status = {"seen": False, "t": 0.0}
         self.suspect = False     # this detection may be an ear / face edge
         self._wand_arm = None
+        self._vee_since = None
+        self._scroll_y = None
         self.wand = Wand()
         self._wand_until = 0.0
         self._wand_pinch = False
@@ -252,6 +254,13 @@ class Hands:
                 ev.append(("wand", True))
         elif not point or self.suspect:
             self._wand_arm = None
+        if self.wand.on and vee and not self.wand.down and self.wand.pending is None:
+            self._vee_since = self._vee_since or now
+            if now - self._vee_since > 0.25:      # two fingers up: leave the wand and scroll
+                self.wand.stop()
+                ev.append(("wand", False))
+        else:
+            self._vee_since = None
         if self.wand.on:
             self._wand_until = now + 1.5
             if palm:
@@ -307,15 +316,17 @@ class Hands:
             self._thumb_since = None
         # ---- two fingers up and move = scroll
         if vee and pinch > 0.45:
+            ty = (h[8].y + h[12].y) / 2 / (PAD_Y[1] - PAD_Y[0])     # both fingertips, unclipped
+            self._scroll_y = ty if self._scroll_y is None else self._scroll_y * 0.5 + ty * 0.5
             if self._point_since is None:
-                self._point_since, self._point_y = now, v
-            elif now - self._point_since > 0.2:
-                dy = v - self._point_y
-                if abs(dy) > 0.012:
+                self._point_since, self._point_y = now, self._scroll_y
+            elif now - self._point_since > 0.15:
+                dy = self._scroll_y - self._point_y
+                if abs(dy) > 0.01:
                     ev.append(("scroll", dy))
-                    self._point_y = v
+                    self._point_y = self._scroll_y
         else:
-            self._point_since = None
+            self._point_since = self._scroll_y = None
         return ev
 
 
@@ -324,7 +335,8 @@ class Wand:
     screen), smoothed; drives the real mouse pointer, with press/drag/release."""
 
     REGION_X = (0.12, 0.88)
-    REGION_Y = (0.12, 0.78)
+    REGION_Y = (0.10, 0.60)   # the bottom of the screens without lowering your hand to the desk
+    EDGE = 0.06               # overshoot, so every edge (Dock, menu bar) is reached before the band ends
     HOLD_S = 1.0          # pinch shorter than this = click; longer = press and drag
 
     def __init__(self):
@@ -364,6 +376,8 @@ class Wand:
         from . import macos
         u = (x - self.REGION_X[0]) / (self.REGION_X[1] - self.REGION_X[0])
         v = (y - self.REGION_Y[0]) / (self.REGION_Y[1] - self.REGION_Y[0])
+        u = (u - 0.5) * (1 + 2 * self.EDGE) + 0.5
+        v = (v - 0.5) * (1 + 2 * self.EDGE) + 0.5
         u, v = self.f((min(max(u, 0), 1), min(max(v, 0), 1)), now)
         bx, by, bw, bh = self.box
         p = macos.clamp_to_displays(bx + u * bw, by + v * bh, self.displays)

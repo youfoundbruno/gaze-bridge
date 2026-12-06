@@ -233,7 +233,7 @@ All of these use the same webcam and stay on your Mac.
   - **point** with your index finger to turn on the **wand**: the real pointer follows your hand across every screen;
   - with the wand on, **pinch** presses, **move** drags and **release** drops. You can drag files and windows between screens, or onto iPhone Mirroring;
   - a quick **pinch** without the wand clicks the element your eyes selected;
-  - **two fingers ✌️** moved up or down scroll;
+  - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - an **open palm** held for a second pauses or resumes;
   - a **thumbs up** 👍 presses Return;
   - an **open hand swiped** quickly sideways switches desktop (Space).

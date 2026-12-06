@@ -436,7 +436,10 @@ def make_preview(frame, s, st):
         cv2.putText(small, "move back, or say recenter / recalibrate", (6, 36),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 180, 255), 1, cv2.LINE_AA)
     cv2.putText(small, txt, (8, 260), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
-    ok, buf = cv2.imencode(".png", small)
+    try:
+        ok, buf = cv2.imencode(".png", small)
+    except cv2.error:          # e.g. while the app is shutting down
+        return None
     return base64.b64encode(buf.tobytes()).decode() if ok else None
 
 
@@ -1583,6 +1586,7 @@ def main():
 
     import signal
     signal.signal(signal.SIGINT, lambda *a: os._exit(0))   # quiet Ctrl+C
+    signal.signal(signal.SIGTERM, lambda *a: os._exit(0))  # quit / reinstall: stop at once, no teardown race
     ui = UI(st)
     if not (HOME / "onboarded").exists() or args.onboarding:
         ui.root.after(600, ui.show_onboarding)               # its last page offers calibration

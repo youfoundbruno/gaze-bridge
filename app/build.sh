@@ -56,6 +56,7 @@ rsync -a --delete \
   --exclude '/lib/python3.11/lib2to3/tests/' --exclude '/lib/python3.11/tkinter/test/' \
   --exclude '/insightface/' --exclude '/share/' --exclude '/include/' --exclude '/Headers' \
   --exclude '/_CodeSignature/' --exclude '/bin/python3.11-intel64' --exclude '/bin/python3-intel64' \
+  --exclude '/Resources/Info.plist' --exclude '/Resources/English.lproj/' \
   "$PYFW/" "$PY/"
 mkdir -p "$PY/lib/python3.11/site-packages"
 echo "• Libraries"
@@ -115,7 +116,10 @@ if [[ -n $GAZE_RELEASE ]]; then
   "${SIGN[@]}" --entitlements "$ENT" "$PY/Resources/Python.app"
   "${SIGN[@]}" --entitlements "$ENT" "$APP"
 else
-  xargs -0 -n 40 -P 8 codesign --force --sign - < "$MACHO" 2>/dev/null
+  # parallel first; anything that failed (an occasional busy file) is retried one by one
+  xargs -0 -n 40 -P 8 codesign --force --sign - < "$MACHO" 2>/dev/null \
+    || xargs -0 -n 1 codesign --force --sign - < "$MACHO" 2>&1 | grep -v "replacing existing" || true
+  xargs -0 codesign --verify < "$MACHO" || { echo "Some libraries could not be signed"; exit 1; }
   codesign --force --sign "$IDENTITY" "$PY/Resources/Python.app"
   codesign --force --sign "$IDENTITY" "$APP"
 fi
