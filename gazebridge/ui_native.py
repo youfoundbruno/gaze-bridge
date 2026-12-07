@@ -63,6 +63,11 @@ def share(w):
     _SHARED.append(w)
 
 
+def unshare(w):
+    """An overlay window that is gone for good."""
+    _SHARED[:] = [o for o in _SHARED if o is not w]
+
+
 def set_demo(on):
     """Demo Mode: glow, wand, hints, camera and every other overlay appear in screenshots,
     screen recordings and screen sharing (normally they're only on your screen)."""
@@ -98,6 +103,7 @@ S = {
         cancelled="Cancelled", done="Done", not_understood="Didn't catch that",
         imprecise_el="Not precise enough for an element", imprecise_win="Not precise enough for a window",
         imprecise_sub="Look a bit closer, or sit where you calibrated",
+        model_loading="Speech isn't ready yet", model_loading_sub="The first start downloads it (1.6 GB). Try again soon",
         mic_error="Microphone unavailable", error="Something went wrong", error_sub="Details are in the log",
         closer="Come a little closer", closer_sub="Precision is best at your calibrated distance",
         back="Sit back a little", back_sub="You're closer than when you calibrated",
@@ -197,6 +203,7 @@ S = {
         cancelled="Cancelado", done="Feito", not_understood="Não percebi",
         imprecise_el="Sem precisão para um elemento", imprecise_win="Sem precisão para uma janela",
         imprecise_sub="Olhe mais de perto ou sente-se onde calibrou",
+        model_loading="A voz ainda não está pronta", model_loading_sub="O primeiro arranque descarrega-a (1,6 GB). Tente daqui a pouco",
         mic_error="Microfone indisponível", error="Algo correu mal", error_sub="Os detalhes estão no registo",
         closer="Aproxime-se um pouco", closer_sub="A precisão é melhor à distância da calibração",
         back="Afaste-se um pouco", back_sub="Está mais perto do que na calibração",

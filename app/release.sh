@@ -53,6 +53,6 @@ spctl --assess --type open --context context:primary-signature -v "$DMG"
 echo "Release: $DMG"
 
 if [[ $1 == --publish ]]; then
-  gh release create "v$VERSION" "$DMG" --title "Gaze Bridge $VERSION" \
+  gh release create "v$VERSION" "$DMG" --target "$(git rev-parse HEAD)" --title "Gaze Bridge $VERSION" \
     --notes "Signed and notarized build for Apple Silicon Macs (macOS 14 or later). Open the download and double-click the eye to install."
 fi

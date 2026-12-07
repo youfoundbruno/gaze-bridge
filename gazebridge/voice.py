@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 RATE = 16000
+QUIET = 0.002          # the loudest tenth of a second is below this: nobody spoke
 VIRTUAL_MICS = ("virtual", "manycam", "blackhole", "zoom", "teams", "loopback", "soundflower")
 
 
@@ -28,6 +29,12 @@ def pick_microphone(prefer: str | None = None):
     if real:
         return real[0][0], real[0][1]["name"]
     return None, "default"
+
+
+def silent(audio: np.ndarray) -> bool:
+    """Nothing but a quiet room (or a dead microphone). Whisper invents words for those."""
+    n = len(audio) // (RATE // 10)
+    return n == 0 or float(np.sqrt(np.mean(audio[:n * (RATE // 10)].reshape(n, -1) ** 2, axis=1)).max()) < QUIET
 
 
 def sound(name: str):

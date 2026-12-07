@@ -368,11 +368,11 @@ class ScreenModel:
     def predict(self, x):
         x = np.asarray(x)
         a, b = self.at(x)
-        return a * self.plain(x) + b
+        return a * self.plain(x) + b + self.model.bias
 
     def plain(self, x):
-        """The full calibration's answer, without the positions learned later."""
-        return self.model.predict(x[self.idx]) + head_shift(x, self.spot)
+        """The full calibration's answer, without the positions learned later or "recenter"."""
+        return self.model.predict(x[self.idx]) - self.model.bias + head_shift(x, self.spot)
 
 
 class MultiScreenModel:
@@ -504,10 +504,14 @@ class MultiScreenModel:
         out = np.maximum(self.head_lo - margin - h, 0) + np.maximum(h - self.head_hi - margin, 0)
         return float(np.linalg.norm(out) * 10)
 
+    def bias(self, d):
+        """The "recenter" offset of a screen. Points you looked at are stored without it."""
+        return self.screens[d].model.bias if d in self.screens else np.zeros(2)
+
     def set_bias(self, d, target, x):
         sm = self.screens[d]
         sm.model.bias = np.zeros(2)
-        sm.model.bias = (np.asarray(target, float) - sm.predict(x)) / sm.at(x)[0]
+        sm.model.bias = np.asarray(target, float) - sm.predict(x)
 
     def errors(self):
         return {d: (round(float(s.error), 1), s.subset, s.alpha) for d, s in self.screens.items()}

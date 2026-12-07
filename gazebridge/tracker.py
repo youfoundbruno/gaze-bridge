@@ -19,6 +19,7 @@ import json
 import os
 import queue
 import random
+import re
 import threading
 import time
 import tkinter as tk
@@ -71,7 +72,8 @@ class AXClient:
     def call(self, q: dict, timeout=4.0) -> dict:
         import select
         with self.lock:
-            for attempt in (1, 2):
+            # A press may have worked even if no answer came: never press twice.
+            for attempt in ((1,) if q.get("cmd") in ("press", "use_element") else (1, 2)):
                 if self.proc is None or self.proc.poll() is not None:
                     self.start()
                 try:
@@ -101,6 +103,8 @@ class State:
         self.args = args
         self.lock = threading.RLock()
         self.displays = macos.displays()
+        self.bounds: dict = {}         # display id -> (x, y, w, h) the saved dots belong to
+        self.calibrating = False
         self.model = MultiScreenModel()   # head pose -> screen, then eyes+head -> point
         self.calib_X: list = []        # explicit calibration samples
         self.calib_Y: list = []
@@ -178,9 +182,18 @@ class State:
     def load(self):
         if not CALIB_FILE.exists():
             return
+        with self.lock:
+            self._load()
+
+    def _load(self):
         try:
             d = np.load(CALIB_FILE, allow_pickle=False)
-            self.calib_X, self.calib_Y = list(d["X"]), list(d["Y"])
+            X, Y = list(d["X"]), [np.array(y, float) for y in d["Y"]]
+            if "B" in d:            # screens moved or scaled since: the dots move along
+                self.bounds = {int(r[0]): tuple(r[1:]) for r in d["B"]}
+                now = {s["id"]: (s["x"], s["y"], s["w"], s["h"]) for s in self.displays}
+                Y = [remap(y, self.bounds.get(int(i)), now.get(int(i))) for y, i in zip(Y, d["D"])]
+            self.calib_X, self.calib_Y = X, Y
             self.calib_G = list(d["G"]) if "G" in d else [0] * len(self.calib_X)
             if "D" in d:
                 self.calib_D = list(d["D"])
@@ -202,8 +215,12 @@ class State:
     def save(self):
         HOME.mkdir(parents=True, exist_ok=True)
         biases = [[d, *sm.model.bias] for d, sm in self.model.screens.items()]
-        np.savez(CALIB_FILE, X=np.array(self.calib_X), Y=np.array(self.calib_Y),
-                 G=np.array(self.calib_G), D=np.array(self.calib_D), S=np.array(self.calib_S), biases=np.array(biases))
+        self.bounds.update({d["id"]: (d["x"], d["y"], d["w"], d["h"]) for d in self.displays})
+        tmp = CALIB_FILE.with_name("calibration.tmp.npz")        # swapped in whole, never half written
+        np.savez(tmp, X=np.array(self.calib_X), Y=np.array(self.calib_Y),
+                 G=np.array(self.calib_G), D=np.array(self.calib_D), S=np.array(self.calib_S), biases=np.array(biases),
+                 B=np.array([[i, *b] for i, b in self.bounds.items()], float))
+        os.replace(tmp, CALIB_FILE)
 
     def log_quality(self):
         names = {d["id"]: ("MacBook" if d["main"] else f"display {d['id']}") for d in self.displays}
@@ -238,6 +255,8 @@ class State:
             X, D, S = np.array(self.calib_X), np.array(self.calib_D), np.array(self.calib_S)
             where = lambda m: np.median(X[m][:, [32, 33, 34]], axis=0) * 10
             mine = np.arange(len(X)) >= n0
+            bias = self.model.bias(D[-1])
+            self.calib_Y[n0:] = [np.asarray(y, float) - bias for y in self.calib_Y[n0:]]
             old = sorted(set(S[(D == D[-1]) & ~mine].tolist()) - {0})
             drop = {k for k in old if head_offset_cm(where(S == k), where(mine)) < SAME_SPOT_CM}
             old = [k for k in old if k not in drop]
@@ -268,8 +287,6 @@ class State:
             except Exception:
                 pass
             if self.click_X:
-                for sm in self.model.screens.values():
-                    sm.model.bias = np.zeros(2)
                 self.model.learn_spots(self.calib_X, self.calib_Y, self.calib_D, self.calib_S)
             if log_it:
                 log(f"model refit: {len(self.calib_X)} calibration + {len(self.click_X)} click samples")
@@ -292,9 +309,18 @@ class State:
                 p.pop("_consumed", None)
                 return p
             for f in reversed(self.history):
+                if time.time() - f.t_end > 600:      # too long ago to be "this"
+                    break
                 if f.committed and f.duration >= self.args.target_ms / 1000 and self.relevant(f):
                     return f.to_json()
         return None
+
+
+def remap(p, old, new):
+    """The same spot on a display after its place or size changed."""
+    if old is None or new is None or tuple(old) == tuple(new):
+        return p
+    return np.array([new[i] + (p[i] - old[i]) * new[i + 2] / old[i + 2] for i in (0, 1)])
 
 
 # ====================================================================== camera
@@ -350,6 +376,19 @@ def let_go(st: State):
     st.ui_queue.put(("press", None))
 
 
+def camera_thread(st: State):
+    """One bad frame must not end tracking until the next launch."""
+    while True:
+        try:
+            camera_loop(st, None)
+        except Exception as e:
+            log("tracking error, starting again:", repr(e))
+        if HANDS is not None:
+            let_go(st)
+        st.face, st.gaze = False, None
+        time.sleep(2)
+
+
 def camera_loop(st: State, cap):
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -364,7 +403,8 @@ def camera_loop(st: State, cap):
     )
     lm = vision.FaceLandmarker.create_from_options(opts)
 
-    t0 = time.time()
+    ts = 0                                    # MediaPipe's clock: only ever forwards
+    away, away_t = False, 0.0
     frames, fps_t = 0, time.time()
     was_down = False
     last_preview = 0.0
@@ -380,10 +420,15 @@ def camera_loop(st: State, cap):
                 if idle:
                     let_go(st)
             st.recent_samples.clear()         # stale samples would spoil a later recenter
-        if HANDS is not None and not HANDS.gestures and HANDS.wand.on:
+        holding = HANDS is not None and (HANDS.wand.on or HANDS.air.down)
+        if holding and not HANDS.gestures:
             let_go(st)                        # Hand Control was just turned off
-        if st.stopped or not st.camera_needed():
+        if abs(time.time() - away_t) > 2:
+            away, away_t = macos.away(), time.time()
+        if st.stopped or away or not st.camera_needed():
             if cap is not None:
+                if holding:
+                    let_go(st)
                 cap.release()                 # the camera light goes off
                 cap = None
                 log("camera off")
@@ -413,6 +458,8 @@ def camera_loop(st: State, cap):
             last_frame = time.time()
         ok, frame = cap.read()
         if not ok:
+            if holding and time.time() - last_frame > 1:
+                let_go(st)                    # never leave the mouse button held down
             if time.time() - last_frame > 5:  # unplugged, or taken away: start over
                 log("the camera stopped sending pictures")
                 cap.release()
@@ -421,12 +468,13 @@ def camera_loop(st: State, cap):
             time.sleep(0.05)
             continue
         now = last_frame = time.time()
+        ts = max(ts + 1, int(time.monotonic() * 1000))
         if st.paused:
             st.face = False
             if HANDS is not None and HANDS.gestures:     # an open palm resumes
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 for ev in HANDS.process(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
-                                        int((now - t0) * 1000), now, frame.shape[1], frame.shape[0]):
+                                        ts, now, frame.shape[1], frame.shape[0]):
                     if ev[0] == "palm":
                         st.work_queue.put(("gesture", ev))
             else:
@@ -438,7 +486,7 @@ def camera_loop(st: State, cap):
         H, W = frame.shape[:2]
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-        res = lm.detect_for_video(mp_img, int((now - t0) * 1000))
+        res = lm.detect_for_video(mp_img, ts)
         if HANDS is not None and HANDS.active:
             try:
                 face_box = None
@@ -446,7 +494,7 @@ def camera_loop(st: State, cap):
                     fx = [p.x for p in res.face_landmarks[0]]
                     fy = [p.y for p in res.face_landmarks[0]]
                     face_box = (min(fx), min(fy), max(fx), max(fy))
-                for ev in HANDS.process(mp_img, int((now - t0) * 1000), now, W, H, face_box):
+                for ev in HANDS.process(mp_img, ts, now, W, H, face_box):
                     st.work_queue.put(("gesture", ev))
             except Exception as e:
                 log("hand tracking error:", repr(e))
@@ -496,7 +544,8 @@ def camera_loop(st: State, cap):
                 else:
                     p = macos.clamp_to_displays(p[0], p[1], disp)
                     st.raw_gaze = p
-                    st.conf.update(model, s.vec, p, st.screen, st.head_out)
+                    with st.lock:                   # a refit on another thread swaps the screens
+                        st.conf.update(model, s.vec, p, st.screen, st.head_out)
                     g = st.filter(p, now)
                     if st.refine is not None:
                         g = st.refine.update(g, s.yaw, s.pitch)
@@ -521,16 +570,17 @@ def camera_loop(st: State, cap):
         # Implicit recalibration: people look at what they click.
         if st.args.click_calibration and st.cursor_mode == "off":
             down = macos.left_button_down()
-            if down and not was_down and len(st.recent_samples) >= 3 and st.model.ready:
+            seen = [x.vec for x in list(st.recent_samples)[-4:] if abs(now - x.t) < 0.6]
+            if down and not was_down and len(seen) >= 3 and st.model.ready and not st.calibrating:
                 mx, my = macos.mouse_location()
-                vec = np.mean([x.vec for x in list(st.recent_samples)[-4:]], axis=0)
+                vec = np.mean(seen, axis=0)
                 with st.lock:
                     pred = st.model.predict(vec, sticky=False)[0] if st.model.ready else (1e9, 1e9)
                 cd = macos.display_at(mx, my, st.displays)
                 if cd and np.hypot(pred[0] - mx, pred[1] - my) < st.args.click_radius:
                     with st.lock:
                         st.click_X.append(vec)
-                        st.click_Y.append((mx, my))
+                        st.click_Y.append(np.array((mx, my)) - st.model.bias(cd["id"]))
                         st.click_D.append(cd["id"])
                     st.refit(log_it=False)
             was_down = down
@@ -767,7 +817,7 @@ def do_gesture(st: State, ev):
         x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
         AX.call({"cmd": "press", "x": x, "y": y})
         st.ui_queue.put(("ripple", (x, y, "#30d158")))
-        log("gesture click:", (sel[2] or {}).get("title") or (sel[2] or {}).get("role"))
+        log("gesture click:", (sel[2] or {}).get("role"))
     elif kind == "scroll":
         if sel:
             f = sel[1]
@@ -806,7 +856,7 @@ def do_phone(st: State):
                                  t.get("url")) if v and isinstance(v, str))[:4000]
     copy_to_clipboard(text or None, crop)
     sound("Glass")
-    log("phone glance: copied", t.get("app"), "|", (text or "")[:60])
+    log("phone glance: copied from", t.get("app"))
     hud(st, "phone", text=t.get("app") or "")
 
 
@@ -846,7 +896,7 @@ class Writer:
         except Exception as e:
             log("handwriting error:", repr(e))
             text = ""
-        log(f"air writing ({len(strokes)} strokes): {text!r}")
+        log(f"air writing: {len(strokes)} strokes, {len(text)} letters")
         if not text:
             return hud(self.st, "ink_unreadable")
         from . import iphone
@@ -897,7 +947,7 @@ def make_pin(st: State) -> dict:
                crop=crop, gaze_level=level, gaze_radius_pt=round(radius) if radius else None, **info)
     with st.lock:
         st.pin = pin
-    log("pinned:", info.get("app"), info.get("role"), info.get("title") or "")
+    log("pinned:", info.get("app"), info.get("role"))
     st.ui_queue.put(("flash", (x, y)))
     return pin
 
@@ -989,6 +1039,8 @@ def make_handler(st: State):
             if path == "/hud":     # show a HUD pill, e.g. /hud?kind=sent&text=hello (for testing)
                 st.ui_queue.put(("hud", dict(q)) if q.get("kind") != "guide" else ("guide", q.get("key")))
                 return self._send({"ok": True})
+            if path == "/menu" and q.get("cmd") == "erase_cal":
+                return self._send({"error": "only from the menu: it erases your calibration"}, 403)
             if path == "/menu":    # run a menu command, e.g. /menu?cmd=onboarding
                 st.ui_queue.put(("menu", q.get("cmd")))
                 return self._send({"ok": True})
@@ -1018,6 +1070,7 @@ class UI:
         "nothing": ("mic.slash.fill", "#8e8e93", "nothing", "nothing_sub", None, 1.6),
         "cancelled": ("xmark.circle.fill", "#8e8e93", "cancelled", None, None, 1.2),
         "error": ("exclamationmark.triangle.fill", "#ff9f0a", "error", "error_sub", None, 2.6),
+        "model_loading": ("waveform", "#ff9f0a", "model_loading", "model_loading_sub", None, 4.0),
         "mic_error": ("mic.slash.fill", "#ff9f0a", "mic_error", None, None, 2.6),
         "imprecise_el": ("scope", "#ff9f0a", "imprecise_el", "imprecise_sub", None, 2.8),
         "imprecise_win": ("scope", "#ff9f0a", "imprecise_win", "imprecise_sub", None, 2.8),
@@ -1123,6 +1176,8 @@ class UI:
             self.desk.toggle(True, d=N.active_display(st))
         self.onboarding = None
         self._offer, self._offer_next = None, 0.0
+        self._cal_when_ready = False
+        self._new_displays = None     # (since, displays): a change that hasn't settled yet
         self._icon_t = 0.0
         self.root.after(16, self.tick)
 
@@ -1287,7 +1342,8 @@ class UI:
         elif name == "erase_cal":
             if self.calib is not None:
                 return
-            st.erase_calibration()
+            if not (st.stopped or st.cam_problem or not st.eyes_on):    # can't calibrate now: keep the old one
+                st.erase_calibration()
             self.start_calibration("all")
         elif name == "quick_cal":
             self.start_calibration("quick")
@@ -1473,7 +1529,7 @@ class UI:
             if self.onboarding is None:
                 return
             self.onboarding.update_perms()
-            if not (permissions.allowed("screen") and permissions.allowed("input")):
+            if self.onboarding.win.isVisible() and not (permissions.allowed("screen") and permissions.allowed("input")):
                 threading.Thread(target=permissions.look_again, daemon=True).start()
         elif a == "reopen" and self.N.APP_PATH:
             self._guide(page="perms")
@@ -1489,6 +1545,9 @@ class UI:
             self._guide(page=0)
             self.onboarding.close()
             if a == "calibrate" and permissions.allowed("camera") is not True:
+                st.eyes_on = True
+                self._save_settings()
+                self._cal_when_ready = True          # once you've clicked Allow
                 return self.ask_permission("camera")
             if a == "calibrate":
                 if not st.eyes_on:
@@ -1496,7 +1555,37 @@ class UI:
                     self._save_settings()
                 self.root.after(700, lambda: self.start_calibration("all"))
 
+    def check_displays(self):
+        """A display came, went, moved or changed size: every overlay is placed from these."""
+        st, now = self.st, macos.displays()
+        if now == st.displays or not any(d["main"] for d in now):
+            self._new_displays = None
+            return
+        if self._new_displays is None or self._new_displays[1] != now:
+            self._new_displays = (time.time(), now)
+        if time.time() - self._new_displays[0] < 1.5:
+            return
+        self._new_displays = None
+        log(f"displays changed: {len(now)}")
+        st.displays = now
+        self.main_h = next(d for d in now if d["main"])["h"]
+        if self.calib is not None:
+            self._calib_finish(cancel=True)
+        else:
+            st.load()                                # moves the calibration along with its screen
+        for w in (self.pill, self.guide, self.calscreen, self.camera, self.desk, self.ink, self.drop, self.coach):
+            w.main_h = self.main_h
+        if self.glow:
+            from .glow import GlowOverlay
+            old = self.glow
+            old.close()
+            for s in old.screens.values():
+                self.N.unshare(s.window)
+            self.glow = GlowOverlay(now, color=old.color)
+            self.glow.visible, self.glow.follow = old.visible, old.follow
+
     def quit(self):
+        release_mouse()
         try:
             self.calscreen.close()
             if self.glow:
@@ -1581,6 +1670,22 @@ class UI:
 
     # ------------------------------------------------------------- loop
     def tick(self):
+        """One beat of the interface. Whatever goes wrong in one, the next still comes."""
+        try:
+            self._tick()
+        except Exception as e:
+            if repr(e) != getattr(self, "_tick_error", None):
+                self._tick_error = repr(e)
+                log("ui tick error:", repr(e))
+        st = self.st
+        # with the camera off nothing moves on screen: a slow beat keeps the menu and queue alive
+        # (paused, or with only Eye and Hand Control off, the voice keys still work, so it answers sooner)
+        idle = not self.listening and self.calib is None
+        self.root.after(250 if idle and st.stopped else
+                        100 if idle and (self.paused or not st.camera_needed()) and not st.args.mouse_as_gaze
+                        else 16, self.tick)
+
+    def _tick(self):
         st = self.st
         try:
             while True:
@@ -1686,11 +1791,15 @@ class UI:
             if state != getattr(self, "_icon_state", None):
                 self._icon_state = state
                 self.menu.set_icon(state)
-        # with the camera off nothing moves on screen: a slow beat keeps the menu and queue alive
-        # (with only Eye and Hand Control off, the voice keys still work, so it answers sooner)
-        idle = not self.listening and self.calib is None
-        self.root.after(250 if idle and st.stopped else
-                        100 if idle and not st.camera_needed() and not st.args.mouse_as_gaze else 16, self.tick)
+            self.check_displays()
+            if self.desk.session is not None and self.desk.session.isRunning() and not self.desk.shown:
+                self.desk.toggle(False)            # closed with its own button: that camera goes off too
+                self._save_settings()
+            if self._cal_when_ready and (st.stopped or not st.eyes_on or st.model.ready):
+                self._cal_when_ready = False
+            elif self._cal_when_ready and st.face and not st.cam_problem:
+                self._cal_when_ready = False
+                self.start_calibration("all")
 
     OFFER_AFTER, OFFER_S, OFFER_EVERY, LOOK_S = 30.0, 9.0, 1800.0, 1.5
 
@@ -1755,7 +1864,10 @@ class UI:
             return self.show_hud({"kind": "camera_off" if st.stopped else st.cam_problem})
         if not st.eyes_on:
             return self.show_hud({"kind": "eyes_off"})
-        st.displays = macos.displays()
+        self._new_displays = (0.0, macos.displays())        # no waiting for it to settle
+        self.check_displays()
+        if self.paused:
+            self.paused = st.paused = False
         self._end_offer()
         self.show_guide(None)
         self.pill.hide()
@@ -1773,18 +1885,23 @@ class UI:
             ds = st.displays if which in ("all", None) else \
                 [d for i, d in enumerate(st.displays) if str(i) == str(which)] or st.displays[:1]
             points = []
+            others = [i for i, d in enumerate(st.calib_D) if len(ds) < len(st.displays) and d not in {x["id"] for x in ds}]
+            first = max([int(st.calib_G[i]) for i in others] + [-1]) + 1        # one screen: the others stay
             for d in ds:
                 grid = [(fx, fy) for fy in (0.08, 0.5, 0.92) for fx in (0.06, 0.5, 0.94)]
                 grid += [(0.28, 0.29), (0.72, 0.29), (0.28, 0.71), (0.72, 0.71)]
                 random.shuffle(grid)
-                points += [(len(points) + i, d, (d["x"] + fx * d["w"], d["y"] + fy * d["h"]))
+                points += [(first + len(points) + i, d, (d["x"] + fx * d["w"], d["y"] + fy * d["h"]))
                            for i, (fx, fy) in enumerate(grid)]
             with st.lock:
-                st.calib_X, st.calib_Y, st.calib_G, st.calib_D, st.calib_S = [], [], [], [], []
+                for name in ("calib_X", "calib_Y", "calib_G", "calib_D", "calib_S"):
+                    v = getattr(st, name)
+                    setattr(st, name, [v[i] for i in others])
                 st.click_X.clear()
                 st.click_Y.clear()
                 st.click_D.clear()
         self.calib = dict(mode=which, points=points, i=-1, disp=None, n0=len(st.calib_X))
+        st.calibrating = True
         log(f"calibration: {len(points)} dots")
         self._calib_intro()
 
@@ -1801,7 +1918,12 @@ class UI:
         else:
             self.calscreen.message(d, T("cal_title"), T("cal_intro") + "\n" + T("cal_intro2"))
             delay = 3800
-        self.root.after(delay, self._calib_next)
+        self._after(delay, self._calib_next)
+
+    def _after(self, ms, do):
+        """Like root.after, but only while this same calibration is still running."""
+        c = self.calib
+        self.root.after(ms, lambda: do() if self.calib is c else None)
 
     def _calib_next(self):
         c = self.calib
@@ -1816,20 +1938,20 @@ class UI:
             c["disp"] = d["id"]
             c["i"] -= 1
             self.calscreen.message(d, self.N.T("cal_switch"), self.N.T("cal_switch_sub"))
-            self.root.after(2200, self._calib_next)
+            self._after(2200, self._calib_next)
             return
         self.calscreen.dot(d, gx, gy, c["i"] + 1, len(c["points"]))
-        self.root.after(850, lambda: self._collect(idx, (gx, gy), d["id"]))
+        self._after(850, lambda: self._collect(idx, (gx, gy), d["id"]))
 
     def _collect(self, idx, pt, did):
         if self.calib is None:
             return
         if self.calib["mode"] == "recenter":
             self.calib["recenter_pt"] = pt
-            self.root.after(1000, self._calib_finish)
+            self._after(1000, self._calib_finish)
             return
         self.st.collecting = (idx, pt, did)
-        self.root.after(1000, self._stop_collect)
+        self._after(1000, self._stop_collect)
 
     def _stop_collect(self):
         self.st.collecting = None
@@ -1842,15 +1964,18 @@ class UI:
             return
         self.calscreen.close()
         self.calib = None
+        st.calibrating = False
         if cancel:
             log("calibration cancelled")
             self.show_hud({"kind": "cancelled"})
             st.load()
             return
         if c["mode"] == "recenter":
-            samples = list(st.recent_samples)[-8:]
+            samples = [s for s in list(st.recent_samples)[-8:] if abs(time.time() - s.t) < 1]
             did = c["points"][0][1]["id"]
-            if st.model.ready and samples and did in st.model.screens:
+            if len(samples) < 3:                     # your face wasn't in view just now
+                return self.show_hud({"kind": "cal_failed"})
+            if st.model.ready and did in st.model.screens:
                 vec = np.mean([s.vec for s in samples], axis=0)
                 with st.lock:
                     st.model.set_bias(did, c["recenter_pt"], vec)
@@ -1861,8 +1986,7 @@ class UI:
                 log(f"recentered display {did}, offset {st.model.screens[did].model.bias.round(0).tolist()} pt")
                 self.show_hud({"kind": "done", "text": self.N.T("m_recenter")})
             return
-        with st.lock:
-            n = len(st.calib_X) - c["n0"] * (c["mode"] == "quick")
+        n = self._calib_keep_seen(c)
         if n < 30:
             log(f"calibration failed: only {n} usable samples (is your face visible and lit?)")
             self.show_hud({"kind": "cal_failed"})
@@ -1871,7 +1995,17 @@ class UI:
         if c["mode"] == "quick":
             st.add_spot(c["n0"])
         else:
-            st.refit()
+            kept = {d: st.model.bias(d) for d in set(st.calib_D[:c["n0"]])}
+            try:
+                st.refit()
+            except Exception as e:
+                log("calibration failed:", repr(e))
+                self.show_hud({"kind": "cal_failed"})
+                return st.load()
+            for d, b in kept.items():                # screens that weren't calibrated again
+                if d in st.model.screens:
+                    st.model.screens[d].model.bias = b
+            st.learn_spots()                         # forget the old positions of the new ones
         st.filter = OneEuro(st.args.min_cutoff, st.args.beta)
         if st.refine:
             st.refine.reset()
@@ -1882,6 +2016,19 @@ class UI:
         log(f"calibrated with {n} samples:")
         st.log_quality()
         self.show_hud({"kind": "cal_done"})
+
+    def _calib_keep_seen(self, c):
+        """Drop screens where your face was lost for most dots. Returns how many samples are left."""
+        st, need = self.st, 4 if c["mode"] == "quick" else 9
+        with st.lock:
+            new = range(c["n0"], len(st.calib_X))
+            per = collections.Counter((st.calib_D[i], int(st.calib_G[i])) for i in new)
+            dots = collections.Counter(d for (d, g), k in per.items() if k >= 5)
+            keep = [i for i in range(len(st.calib_X)) if i < c["n0"] or dots[st.calib_D[i]] >= need]
+            for name in ("calib_X", "calib_Y", "calib_G", "calib_D", "calib_S"):
+                v = getattr(st, name)
+                setattr(st, name, [v[i] for i in keep])
+            return len(keep) - c["n0"]
 
     def run(self):
         self.root.mainloop()
@@ -1933,6 +2080,30 @@ def voice_keys(st, args, voice):
             VOICE.cancel(m)
 
     return voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log, on_tap=on_tap)
+
+
+def release_mouse():
+    """Never leave the mouse button held down when quitting."""
+    try:
+        if HANDS is not None:
+            HANDS.release()
+    except Exception:
+        pass
+
+
+def tidy_home():
+    """Only you can read the folder; old screenshots go, and so does a log that is too big or
+    was written by 1.0, which kept what you said and what was on screen."""
+    try:
+        os.chmod(HOME, 0o700)
+        macos.tidy(CROPS, 1)
+        macos.tidy(HOME / "shots", 7)
+        f = HOME / "gaze-bridge.log"
+        if f.exists() and (f.stat().st_size > 5 << 20
+                           or re.search(rb"heard \([^)]*\): ['\"]|look: .* \| ", f.read_bytes())):
+            os.truncate(f, 0)
+    except OSError as e:
+        log("could not tidy up:", e)
 
 
 def main():
@@ -2016,6 +2187,7 @@ def main():
         return list_cameras()
 
     HOME.mkdir(parents=True, exist_ok=True)
+    tidy_home()
     if not macos.ax_trusted():
         log("WARNING: no Accessibility permission — turn on " + ("Gaze Bridge" if os.environ.get("GAZE_BRIDGE_APP") else "your terminal app") + " in System Settings → "
             "Privacy & Security → Accessibility, then restart.")
@@ -2066,7 +2238,7 @@ def main():
         except Exception:
             pass
         # No camera or no permission: keep running, say so, and start when there is one.
-        threading.Thread(target=camera_loop, args=(st, None), daemon=True).start()
+        threading.Thread(target=camera_thread, args=(st,), daemon=True).start()
     threading.Thread(target=worker_loop, args=(st,), daemon=True).start()
     threading.Thread(target=iphone_watch, args=(st,), daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(st))
@@ -2074,8 +2246,8 @@ def main():
     log(f"listening on http://127.0.0.1:{PORT}  (try: ./gazectl status)")
 
     import signal
-    signal.signal(signal.SIGINT, lambda *a: os._exit(0))   # quiet Ctrl+C
-    signal.signal(signal.SIGTERM, lambda *a: os._exit(0))  # quit / reinstall: stop at once, no teardown race
+    for sig in (signal.SIGINT, signal.SIGTERM):      # Ctrl+C, quit or reinstall: stop at once, no teardown race
+        signal.signal(sig, lambda *a: (release_mouse(), os._exit(0)))
     ui = UI(st)
     p = permissions.status()
     if not (HOME / "onboarded").exists() or args.onboarding:

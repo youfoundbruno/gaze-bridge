@@ -128,7 +128,8 @@ def running_ttys(bins) -> set[str]:
         runs = names[0].lstrip("-") in bins or (
             len(names) > 1 and re.match(r"(node|bun|deno|python[\d.]*)$", names[0], re.I)
             and re.sub(r"\.(js|mjs|py)$", "", names[1]) in bins)
-        if runs and not {"-p", "--print", "exec"} & set(words[1:]):
+        once = {"--print", "exec"} | (set() if "codex" in bins else {"-p"})       # codex -p: a profile
+        if runs and not once & set(words[1:]):
             ttys.add("/dev/" + p[2].removeprefix("/dev/"))
     return ttys
 
@@ -243,6 +244,14 @@ def one_line(text: str) -> str:
     """Safe to paste into a terminal: no control characters (an escape sequence could end
     the paste and type commands), no line breaks, no leading ! / # shortcuts."""
     return plain(text).lstrip("!/#@&? ")
+
+
+def quoted(text) -> str:
+    """Text read off the screen, for a message: it can't close its quotes, pass for one of our
+    own [gaze] lines, name a file for the tool to open (@file) or start a shell command."""
+    s = re.sub(r"\[(?=\s*gaze)", "(", plain(str(text or "")), flags=re.I)
+    s = s.replace('"', "'").replace("`", "'").replace("$(", "$ (")
+    return re.sub(r"(?<![\w/.:])@", "\uff20", s)
 
 
 def plain(text: str) -> str:

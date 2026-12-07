@@ -219,6 +219,7 @@ class GlowOverlay:
             s.glow.setOpacity_(0.0)
             s.highlight.setOpacity_(0.0)
             s.win.setOpacity_(0.0)
+            s.edge.setOpacity_(0.0)
         Q.CATransaction.commit()
         self.snap = None
         self.window = None

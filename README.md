@@ -131,7 +131,7 @@ Options:
 | `--cursor follow` | The pointer follows your gaze continuously (jittery). |
 | `--gaze-scroll` | Look at the top or bottom edge of a window to scroll it. |
 | `--mouse-as-gaze` | Test mode: the mouse pointer stands in for your eyes. Needs no camera or calibration. |
-| `--preview`, `--no-overlay` | Hide the camera preview or the gaze ring. |
+| `--preview`, `--no-overlay` | Open the camera panel at start; hide the gaze ring. |
 | `--composer-app BUNDLE_ID` | Add an app whose text box you dictate into (its text fields aren't treated as targets). |
 
 ### Precision levels: screen, window or element
@@ -227,7 +227,7 @@ hidden while you calibrate.
 Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk to …** picks your AI. **Eye Control** and **Hand Control** are the two main switches, and each shows its options only while it's on. Anything not proven yet is under **Experimental**: bolder selection, pointer and scrolling by gaze, air writing, iPhone features, Desk View, Demo Mode and the MCP setup.
 
 - **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions asked one by one (required and optional, with live status), the AI apps found on your Mac (click the one to use), and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
-- **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear at the bottom.
+- **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear just below them.
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to your AI.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
@@ -364,10 +364,13 @@ From a terminal, the same commands are `./gazectl status|target|pin|recenter|cal
 Video and audio stay on your Mac. What you say goes to the AI you chose in two cases: when
 you talk to it (your words, what you were looking at and screenshots), and when you give a
 command in your own words (your words plus the window's title and the names of its buttons and
-fields, no screenshot). For commands the AI runs locked down (read-only, no web access), can only pick
+fields; screenshots too if it turns out to be a question, or if your AI has no command-line tool). For commands the AI runs locked down (read-only, no web access), can only pick
 from a short list of actions, and can't click or write until you confirm. AI tools you connect
 can also ask the local MCP server for your gaze target. The local server only answers tools on your Mac
-(curl, Shortcuts, the MCP server) and refuses requests from web pages. Calibration and settings live in `~/.gaze-bridge/`.
+(curl, Shortcuts, the MCP server) and refuses requests from web pages. Calibration, settings and
+screenshots live in `~/.gaze-bridge/`, which only your account can read. Screenshots sent with a question are
+deleted after a week, the others after a day (at the next start). The log never holds what you say or what is on screen.
+The camera turns off while the screen is locked or asleep.
 
 ## Project layout
 

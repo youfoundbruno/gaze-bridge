@@ -10,6 +10,8 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
+from pathlib import Path
 import time
 
 import Quartz
@@ -54,6 +56,24 @@ def displays() -> list[dict]:
                         w=b.size.width, h=b.size.height, pt_per_cm=min(max(ppcm, 15.0), 70.0)))
     out.sort(key=lambda d: (not d["main"], d["x"]))
     return out
+
+
+def away() -> bool:
+    """Is the screen locked or asleep, or another user on it?"""
+    s = Quartz.CGSessionCopyCurrentDictionary()
+    if s is not None and (s.get("CGSSessionScreenIsLocked") or not s.get("kCGSSessionOnConsoleKey", True)):
+        return True
+    return bool(Quartz.CGDisplayIsAsleep(Quartz.CGMainDisplayID()))
+
+
+def tidy(folder, days: float):
+    """Delete our screenshots older than this."""
+    for p in Path(folder).glob("*.png"):
+        try:
+            if time.time() - p.stat().st_mtime > days * 86400:
+                p.unlink()
+        except OSError:
+            pass
 
 
 def display_at(x, y, ds=None) -> dict | None:
@@ -109,7 +129,7 @@ def _text(v, limit=400):
     if v is None:
         return None
     try:
-        s = str(v).strip()
+        s = str(v).encode("utf-8", "ignore").decode().strip()      # half an emoji can't be sent on
     except Exception:
         return None
     if not s or s.startswith("<AXValue") or s.startswith("<AXUIElement"):
@@ -120,11 +140,17 @@ def _text(v, limit=400):
 def _enable_app_accessibility(pid: int):
     """Electron/Chromium apps (Claude, VS Code, Slack, Chrome) only expose their web
     content to accessibility clients after this flag is set."""
-    if pid in _enabled_pids:
+    if pid in _enabled_pids or not ax_trusted():      # not allowed yet: try again later
         return
     _enabled_pids.add(pid)
     app = AXUIElementCreateApplication(pid)
     AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+
+
+def set_timeout(seconds: float):
+    """How long any app may take to answer an accessibility question."""
+    from ApplicationServices import AXUIElementSetMessagingTimeout
+    AXUIElementSetMessagingTimeout(_SYSTEM, seconds)
 
 
 def enable_all_apps():
@@ -335,6 +361,11 @@ def find_element_at(x, y):
     return el if err == 0 else None
 
 
+# -25204 (no answer in time) is what a button that opens a dialog gives: it was pressed.
+# Pressing again could hit a button in that dialog.
+PRESSED = (0, -25204)
+
+
 def press_at(x, y) -> str:
     """Press the element under the point with the accessibility 'press' action
     (no mouse needed). Walks up to the nearest pressable ancestor."""
@@ -345,7 +376,7 @@ def press_at(x, y) -> str:
             break
         err, actions = AXUIElementCopyActionNames(el, None)
         if err == 0 and actions and "AXPress" in actions:
-            if AXUIElementPerformAction(el, "AXPress") == 0:
+            if AXUIElementPerformAction(el, "AXPress") in PRESSED:
                 return f"pressed {_text(_attr(el, 'AXRole'))} {_text(_attr(el, 'AXTitle')) or _text(_attr(el, 'AXDescription')) or ''}".strip()
         el = _attr(el, "AXParent")
     click(x, y)
@@ -427,7 +458,7 @@ def use_element(batch, n, how) -> str | None:
     x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
     if how == "click":
         from ApplicationServices import AXUIElementPerformAction
-        if AXUIElementPerformAction(el, "AXPress") == 0:
+        if AXUIElementPerformAction(el, "AXPress") in PRESSED:
             return "clicked"
     _, hit = AXUIElementCopyElementAtPosition(_SYSTEM, x, y, None)      # covered by another app?
     if hit is None or AXUIElementGetPid(hit, None)[1] != pid:
@@ -436,7 +467,21 @@ def use_element(batch, n, how) -> str | None:
     return "clicked"
 
 
-CHAT_BOX = re.compile(r"chat|ask|message|prompt|composer|follow.?up|agent|plan, ", re.I)
+CHAT_BOX = re.compile(r"\b(chat|ask|message|prompt|composer|follow.?up|agent)\b|\bplan, ", re.I)
+# An open file: VS Code labels its editor with the file's name ("AGENTS.md, Editor Group 1")
+NOT_CHAT = re.compile(r"terminal|editor content|editor group|^[^\s,]+\.\w{1,8}(,|\s|$)", re.I)
+
+
+def _has_focus(ax_app, box, timeout=0.6) -> bool:
+    """Did the keyboard focus really move into this box?"""
+    t = time.time()
+    while True:
+        el = _attr(ax_app, "AXFocusedUIElement")
+        if el is not None and (el == box or (_frame(el) is not None and _frame(el) == _frame(box))):
+            return True
+        if time.time() - t > timeout:
+            return False
+        time.sleep(0.05)
 
 
 def focus_composer(bundle_id: str, strict=False) -> bool:
@@ -463,7 +508,7 @@ def focus_composer(bundle_id: str, strict=False) -> bool:
             f = _frame(node)
             name = " ".join(filter(None, (_text(_attr(node, a)) for a in
                                           ("AXDescription", "AXPlaceholderValue", "AXTitle")))) if strict else ""
-            if strict and (not CHAT_BOX.search(name) or re.search("terminal|editor content", name, re.I)):
+            if strict and (not CHAT_BOX.search(name) or NOT_CHAT.search(name)):
                 f = None
             if f and f[2] > 200 and (best is None or f[1] > best[0][1]):
                 best = (f, node)
@@ -473,7 +518,7 @@ def focus_composer(bundle_id: str, strict=False) -> bool:
     if best is None:
         return False
     AXUIElementSetAttributeValue(best[1], "AXFocused", True)
-    return True
+    return not strict or _has_focus(ax_app, best[1])
 
 
 def click(x, y, double=False):
@@ -510,33 +555,83 @@ def wait_front(bundle_id: str, timeout=1.5) -> bool:
     return True
 
 
-def paste_items(items: list, restore=True, only_in: str | None = None) -> bool:
+TRANSIENT = "org.nspasteboard.TransientType"        # asks clipboard managers not to keep it
+_clip = dict(lock=threading.Lock(), saved=None, count=None)
+
+
+def _save_clipboard(pb, max_bytes=64 << 20, max_s=1.0) -> list:
+    """Everything on the clipboard (pictures, files, formatted text), as [{type: data}]."""
+    out, size, t = [], 0, time.time()
+    for item in pb.pasteboardItems() or []:
+        d = {}
+        for kind in item.types():
+            if size > max_bytes or time.time() - t > max_s:
+                break
+            data = None if "promise" in str(kind).lower() else item.dataForType_(kind)
+            if data is not None:
+                d[kind] = data
+                size += data.length()
+        if d:
+            out.append(d)
+    return out
+
+
+def _put_back(pb):
+    """Give the clipboard back, unless something else was copied meanwhile."""
+    from AppKit import NSPasteboardItem
+    with _clip["lock"]:
+        saved, count = _clip["saved"], _clip["count"]
+        if saved is None or time.time() < _clip["at"]:      # done already, or another paste is under way
+            return
+        _clip["saved"] = None
+        if pb.changeCount() != count:
+            return
+        pb.clearContents()
+        items = []
+        for d in saved:
+            it = NSPasteboardItem.alloc().init()
+            for kind, data in d.items():
+                it.setData_forType_(data, kind)
+            items.append(it)
+        if items:
+            pb.writeObjects_(items)
+
+
+def paste_items(items: list, only_in: str | None = None, pb=None, press=None) -> bool:
     """Paste a sequence of things into the focused field via the clipboard:
-    ('image', path) or ('text', str). The previous clipboard text is restored.
+    ('image', path) or ('text', str). What was on the clipboard comes back a little later,
+    so a slow app never pastes that instead.
     only_in: stop (and return False) as soon as that app isn't in front."""
-    from AppKit import NSImage, NSPasteboard, NSPasteboardTypeString
-    pb = NSPasteboard.generalPasteboard()
-    old = pb.stringForType_(NSPasteboardTypeString)
+    from AppKit import NSData, NSImage, NSPasteboard, NSPasteboardTypeString
+    pb = pb or NSPasteboard.generalPasteboard()
+    press = press or (lambda: key(KEY_V, cmd=True))
+    with _clip["lock"]:
+        if _clip["saved"] is None or pb.changeCount() != _clip["count"]:
+            _clip["saved"] = _save_clipboard(pb)
+        _clip.update(at=time.time() + 60, count=pb.changeCount())
     done = True
-    for kind, value in items:
-        if only_in and frontmost_app() != only_in:
-            done = False
-            break
-        pb.clearContents()
-        if kind == "image":
-            img = NSImage.alloc().initWithContentsOfFile_(value)
-            if img is None:
+    try:
+        for kind, value in items:
+            if only_in and frontmost_app() != only_in:
+                done = False
+                break
+            img = NSImage.alloc().initWithContentsOfFile_(value) if kind == "image" else None
+            if kind == "image" and img is None:
                 continue
-            pb.writeObjects_([img])
-        else:
-            pb.setString_forType_(value, NSPasteboardTypeString)
-        time.sleep(0.05)
-        key(KEY_V, cmd=True)
-        time.sleep(0.35 if kind == "image" else 0.15)
-    if restore and old is not None:
-        time.sleep(0.2)
-        pb.clearContents()
-        pb.setString_forType_(old, NSPasteboardTypeString)
+            pb.clearContents()
+            if img is not None:
+                pb.writeObjects_([img])
+            else:
+                pb.setString_forType_(value, NSPasteboardTypeString)
+            pb.addTypes_owner_([TRANSIENT], None)
+            pb.setData_forType_(NSData.data(), TRANSIENT)
+            _clip["count"] = pb.changeCount()
+            time.sleep(0.05)
+            press()
+            time.sleep(0.35 if kind == "image" else 0.15)
+    finally:
+        _clip["at"] = time.time() + 1.5
+        threading.Timer(1.6, _put_back, (pb,)).start()
     return done
 
 

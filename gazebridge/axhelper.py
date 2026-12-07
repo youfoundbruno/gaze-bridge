@@ -9,6 +9,7 @@ from . import macos
 
 def main():
     own_pid = int(sys.argv[1]) if len(sys.argv) > 1 else None
+    macos.set_timeout(2.0)          # one frozen app must not block every lookup
     macos.enable_all_apps()
     for line in sys.stdin:
         try:
