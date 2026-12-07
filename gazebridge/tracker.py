@@ -142,6 +142,7 @@ class State:
         self.phone_on = args.phone_glance
         self.dictating = False         # the wand started the current recording
         self.phone_mirror = False      # glance at the phone -> open iPhone Mirroring instead
+        self.air_write = True          # hold right ⇧ to write in the air
         self.air_touch = args.air_touch  # hand = finger on the mirrored iPhone
         self.ignore_bundles = set(args.ignore_app)
         self.composer_bundles = set(args.composer_app)
@@ -1101,6 +1102,7 @@ class UI:
         st.phone_on = st.args.phone_glance and cfg.get("phone", True) and st.phone.ready
         st.phone_mirror = st.args.phone_glance and cfg.get("phone_mirror", False) and st.phone.ready
         st.air_touch = cfg.get("air_touch", st.air_touch)
+        st.air_write = cfg.get("air_write", True)
         self.coach_on = cfg.get("coach", True)
         self.demo = cfg.get("demo", False)
         self.N.set_demo(self.demo)
@@ -1111,7 +1113,7 @@ class UI:
         st = self.st
         cfg = dict(glow=self.glow.visible if self.glow else True, glow_follow=self.glow.follow if self.glow else True,
                    hints=st.conf.guidance, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
-                   phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch,
+                   phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch, air_write=st.air_write,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
                    login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
                    off=st.stopped, eyes=st.eyes_on, ai=st.ai.id if st.ai else self._cfg.get("ai"))
@@ -1244,6 +1246,8 @@ class UI:
             from . import iphone
             iphone.open_mirroring()
             self.show_hud({"kind": "mirroring"})
+        elif name == "air_write":
+            st.air_write = not st.air_write
         elif name == "air_touch":
             if HANDS is None:
                 return self.show_hud({"kind": "no_hands"})
@@ -1266,7 +1270,7 @@ class UI:
         elif name == "quit":
             self.quit()
 
-    def refresh_menu(self):
+    def refresh_status(self):
         st, T, m = self.st, self.N.T, self.menu
         if st.stopped:
             status = T("m_off")
@@ -1286,10 +1290,13 @@ class UI:
         names = {d["id"]: ("MacBook" if d["main"] else f"Display {i + 1}") for i, d in enumerate(st.displays)}
         lv = T("lv_" + (st.conf.level or "none"))
         m.detail.setTitle_(f"{T('m_screen')}: {names.get(st.screen, '—')}   ·   {T('m_precision')}: {lv}")
+
+    def refresh_menu(self):
+        st, T, m = self.st, self.N.T, self.menu
+        self.refresh_status()
         on = lambda b: 1 if b else 0
         m.i_glow.setState_(on(self.glow.visible if self.glow else self.overlay_on))
         m.i_follow.setState_(on(self.glow is not None and self.glow.follow))
-        m.i_follow.setEnabled_(self.glow is not None and self.glow.visible)
         m.i_bold.setState_(on(self.bold))
         m.i_hints.setState_(on(st.conf.guidance))
         m.i_cursor.setState_(on(st.cursor_mode != "off"))
@@ -1297,33 +1304,24 @@ class UI:
         m.i_camera.setState_(on(self.camera.shown))
         m.i_stop.setTitle_(T("m_turn_on") if st.stopped else T("m_turn_off"))
         m.i_stop.setImage_(self.N.symbol("video.fill" if st.stopped else "video.slash", 13, self.N.NSFontWeightRegular))
-        for it in (m.i_camera, m.i_desk, m.i_pause):
-            it.setEnabled_(not st.stopped)
         m.i_desk.setState_(on(self.desk.shown))
         m.i_demo.setState_(on(getattr(self, "demo", False)))
         if m.i_login is not None:
             m.i_login.setState_(on(self.N.login_enabled()))
         m.i_pause.setState_(on(self.paused))
-        m.i_gestures.setState_(on(HANDS is not None and HANDS.gestures))
         m.i_phone.setState_(on(st.phone_on))
         m.i_touch.setState_(on(HANDS is not None and st.air_touch))
         m.i_phone_mirror.setState_(on(st.phone_mirror))
         m.i_drop.setState_(on(self.drop_pinned))
         m.i_coach.setState_(on(self.coach_on))
-        hands = HANDS is not None and HANDS.gestures
-        m.i_eyes.setState_(on(st.eyes_on))
-        for it in m.eye_items:
-            it.setHidden_(not st.eyes_on)
-        for it in (m.i_phone, m.i_phone_mirror):
-            it.setHidden_(not st.eyes_on or not st.args.phone_glance)
-        for it in m.hand_items:
-            it.setHidden_(not hands)
-        m.i_camera.setHidden_(not st.camera_needed() and not self.camera.shown)
-        m.i_pause.setHidden_(not st.camera_needed())
-        m.i_stop.setHidden_(not st.camera_needed() and not st.stopped)
-        m.detail.setHidden_(not st.eyes_on)
+        m.i_write.setState_(on(st.air_write))
+        m.i_gwrite.setHidden_(not st.air_write)
+        m.hands.switch.setEnabled_(HANDS is not None)
+        m.show_modes(eyes=bool(st.eyes_on), hands=HANDS is not None and HANDS.gestures,
+                     glow=bool(self.glow is not None and self.glow.visible), glance=bool(st.args.phone_glance),
+                     off=bool(st.stopped))
         st.find_ais()
-        m.talk.setTitle_(self._t("m_talk"))
+        m.i_ai.setTitle_(self._t("m_ai"))
         m.set_ais(st.ais, st.ai)
 
     def permissions(self):
@@ -1570,6 +1568,7 @@ class UI:
         now = time.time()
         if now - self._icon_t > 0.4:
             self._icon_t = now
+            self.refresh_status()             # stays true while the menu is open
             state = ("off" if st.stopped else "paused" if self.paused else "listening" if self.listening
                      else "noface" if st.eyes_on and not st.face and not st.args.mouse_as_gaze else "idle")
             if state != getattr(self, "_icon_state", None):
@@ -1846,7 +1845,7 @@ def main():
         binds[args.write_key] = "write"
     if binds:
         def on_start(m):
-            if st.stopped or (m == "write" and not HANDS.gestures):     # off: keys do nothing
+            if st.stopped or (m == "write" and not (HANDS.gestures and st.air_write)):     # off: keys do nothing
                 return False
             return WRITER.begin() if m == "write" else VOICE.begin(m)
 

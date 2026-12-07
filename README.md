@@ -220,7 +220,7 @@ hidden while you calibrate.
 
 ## The menu bar app
 
-Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk To** picks your AI. **Eye Control** and **Hand Control** are the two main switches, each with its own options underneath.
+Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk to …** picks your AI. **Eye Control** and **Hand Control** are the two main switches, and each shows its options only while it's on. Anything not proven yet is under **Experimental**: bolder selection, pointer and scrolling by gaze, air writing, iPhone features, Desk View, Demo Mode and the MCP setup.
 
 - **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions with live status, the AI apps found on your Mac (click the one to use), and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
 - **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear at the bottom.
@@ -256,7 +256,7 @@ All of these use the same webcam and stay on your Mac.
 
 ## Connect your AI tools (MCP)
 
-In the menu, **Let AI Tools See What You Look At** copies the setup for Claude Code, Codex or
+In the menu, **Experimental → Let AI Tools See What You Look At** copies the setup for Claude Code, Codex or
 any other MCP tool. From source, for Claude Code:
 
 ```bash
@@ -310,7 +310,7 @@ The message includes the app, window, element, URL and nearby text.
 - **Microphone:** virtual microphones such as ManyCam are skipped. The built-in mic is
   used unless you pass `--mic "name"`.
 - Useful options: `--no-auto-send` (paste so you can review, then say "envia"),
-  `--ask-key fn`, `--target-app <bundle id>` (an app that isn't in the Talk To menu),
+  `--ask-key fn`, `--target-app <bundle id>` (an app that isn't in the menu's Talk to list),
   `--no-voice`.
 - **Starting by voice instead of a key:** add a Voice Control phrase (for example "hey
   Claude") that runs a Shortcut with `curl -s localhost:47800/ask`. It then listens
