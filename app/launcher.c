@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     { char *s = strrchr(bundle, '/'); if (s) *s = 0; }                                   /* .../Gaze Bridge.app */
 
     int mcp_server = argc > 1 && strcmp(argv[1], "--mcp") == 0;
-    if (!mcp_server && install_from_disk_image(bundle)) return 0;
+    if (!mcp_server && (install_from_disk_image(bundle) || already_running(bundle))) return 0;
 
     char home[PATH_MAX], py[PATH_MAX], app[PATH_MAX], logdir[PATH_MAX], logf[PATH_MAX];
     snprintf(home, sizeof home, "%s/Resources/python", contents);

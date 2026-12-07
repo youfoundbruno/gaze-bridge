@@ -88,6 +88,20 @@ static void quit_running(void) {
     }
 }
 
+/* Is this copy of the app running already, in this account? */
+static BOOL is_running(NSString *app) {
+    pid_t pids[8192];
+    NSString *engine = [app stringByAppendingPathComponent:@"Contents/MacOS/Gaze Bridge"];
+    int n = proc_listallpids(pids, sizeof pids);
+    for (int i = 0; i < n; i++) {
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        struct proc_bsdshortinfo who;
+        if (pids[i] != getpid() && proc_pidpath(pids[i], path, sizeof path) > 0 && [@(path) ?: @"" isEqualToString:engine] &&
+            proc_pidinfo(pids[i], PROC_PIDT_SHORTBSDINFO, 0, &who, sizeof who) == sizeof who && who.pbsi_uid == getuid()) return YES;
+    }
+    return NO;
+}
+
 /* Puts the app at `bundle` into `folder`. Returns nil, or what went wrong. */
 static NSString *install(const char *bundle, NSString *folder, void (^progress)(double)) {
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -139,7 +153,7 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
 @end
 
 @interface Installer : NSObject <NSApplicationDelegate>
-@property NSString *bundle, *disk;
+@property NSString *bundle, *disk;       /* no disk: the installed app, opened while it's running */
 @property NSWindow *window;
 @property CAShapeLayer *ring;
 @property NSTextField *title, *note;
@@ -251,7 +265,22 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
     self.close = b;
 }
 
-/* Opens the installed app; once this one has quit, its disk can be ejected. */
+/* Ejects the disk once this app has quit. */
+- (void)leave {
+    char *args[] = { "/bin/sh", "-c",
+        /* for a minute: after a first open, macOS may still be checking the app there */
+        "i=0; while [ $i -lt 40 ] && [ -d \"$1/Gaze Bridge.app\" ]; do sleep 1.5; "
+        "/usr/bin/hdiutil detach \"$1\" && exit; i=$((i+1)); done",
+        "eject", (char *)self.disk.fileSystemRepresentation, NULL };
+    pid_t pid;
+    chdir("/");
+    posix_spawn_file_actions_t quiet;
+    posix_spawn_file_actions_init(&quiet);
+    for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&quiet, fd, "/dev/null", O_RDWR, 0);
+    posix_spawn(&pid, args[0], &quiet, NULL, args, environ);
+    [NSApp terminate:nil];
+}
+
 - (void)open:(NSString *)app {
     NSWorkspaceOpenConfiguration *how = [NSWorkspaceOpenConfiguration configuration];
     how.createsNewApplicationInstance = YES;
@@ -262,24 +291,21 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
         dispatch_async(dispatch_get_main_queue(), ^{
             if (err) { [self failed:say(@"It’s in Applications. Open it from there.",
                                         @"Está em Aplicações. Abra-o a partir daí.")]; return; }
-            char *args[] = { "/bin/sh", "-c",
-                /* for a minute: after a first open, macOS may still be checking the app there */
-                "i=0; while [ $i -lt 40 ] && [ -d \"$1/Gaze Bridge.app\" ]; do sleep 1.5; "
-                "/usr/bin/hdiutil detach \"$1\" && exit; i=$((i+1)); done",
-                "eject", (char *)self.disk.fileSystemRepresentation, NULL };
-            pid_t pid;
-            chdir("/");
-            posix_spawn_file_actions_t quiet;
-            posix_spawn_file_actions_init(&quiet);
-            for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&quiet, fd, "/dev/null", O_RDWR, 0);
-            posix_spawn(&pid, args[0], &quiet, NULL, args, environ);
-            [NSApp terminate:nil];
+            [self leave];
         });
     }];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     (void)n;
+    if (!self.disk) {
+        [self show];
+        self.ring.strokeEnd = 1;
+        self.title.stringValue = say(@"Already running", @"Já está a funcionar");
+        self.note.stringValue = say(@"Look for the eye in the menu bar.", @"Procure o olho na barra de menus.");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+        return;
+    }
     NSFileManager *fm = NSFileManager.defaultManager;
     /* people without an admin account get it in their own Applications folder */
     NSString *folder = [fm isWritableFileAtPath:@"/Applications"] ? @"/Applications"
@@ -290,6 +316,23 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
     };
     NSString *mine = info(self.bundle)[@"CFBundleShortVersionString"] ?: @"";
     NSString *theirs = info(target)[@"CFBundleShortVersionString"];
+    /* This very build is there already: don't install it again. (Hold Option to do it anyway.) */
+    if (theirs && [theirs isEqual:mine] && [info(target)[@"CFBundleVersion"] isEqual:info(self.bundle)[@"CFBundleVersion"]] &&
+        [fm isExecutableFileAtPath:[target stringByAppendingPathComponent:@"Contents/MacOS/Gaze Bridge"]] &&
+        !(NSEvent.modifierFlags & NSEventModifierFlagOption)) {
+        BOOL running = is_running(target);
+        [self show];
+        self.ring.strokeEnd = 1;
+        self.title.stringValue = say(@"Already installed", @"Já está instalado");
+        self.note.stringValue = running ? say(@"And running. Look for the eye in the menu bar.",
+                                              @"E a funcionar. Procure o olho na barra de menus.")
+                                        : say(@"Opening. Look for the eye in the menu bar.",
+                                              @"A abrir. Procure o olho na barra de menus.");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (running) [self leave]; else [self open:target];
+        });
+        return;
+    }
     if (theirs && [theirs compare:mine options:NSNumericSearch] == NSOrderedDescending) {
         NSAlert *a = [NSAlert new];
         a.messageText = [NSString stringWithFormat:say(@"You already have Gaze Bridge %@", @"Já tem o Gaze Bridge %@"), theirs];
@@ -326,18 +369,34 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
 
 @end
 
+static void run(const char *bundle, NSString *disk) {
+    static Installer *me;
+    me = [Installer new];
+    me.bundle = @(bundle);
+    me.disk = disk;
+    NSApplication *app = NSApplication.sharedApplication;
+    /* No Dock icon: macOS counts the app we open as ours and would keep that icon, "running in
+       the background", and a click on it would open this installer again. */
+    app.activationPolicy = NSApplicationActivationPolicyAccessory;
+    app.delegate = me;
+    [app run];
+}
+
 int install_from_disk_image(const char *bundle) {
     @autoreleasepool {
         NSString *disk = disk_image(bundle);
-        if (!disk) return 0;
-        static Installer *me;
-        me = [Installer new];
-        me.bundle = @(bundle);
-        me.disk = disk;
-        NSApplication *app = NSApplication.sharedApplication;
-        app.activationPolicy = NSApplicationActivationPolicyRegular;
-        app.delegate = me;
-        [app run];
-        return 1;
+        if (disk) run(bundle, disk);
+        return disk != nil;
+    }
+}
+
+int already_running(const char *bundle) {
+    @autoreleasepool {
+        /* it may be quitting right now, to start again with a new permission */
+        for (int i = 0; is_running(@(bundle)); i++) {
+            if (i == 8) { run(bundle, nil); return 1; }
+            usleep(200000);
+        }
+        return 0;
     }
 }
