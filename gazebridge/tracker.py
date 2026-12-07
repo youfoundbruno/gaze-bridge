@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
-from . import ai, devices, macos, permissions
+from . import ai, devices, macos, permissions, pickers
 from .conditions import Conditions, judge, measure
 from .confidence import Confidence
 from .hands import PhoneGlance
@@ -110,7 +110,7 @@ class AXClient:
             return {"error": "accessibility lookup failed"}
 
 
-ONCE = ("press", "use_element", "choose", "set_value", "next_field", "options")
+ONCE = ("press", "use_element", "choose", "set_value", "next_field", "options", "find_file", "focus")
 AX = AXClient()
 VOICE = None
 HANDS = None        # hands.Hands, for air writing and gestures
@@ -833,12 +833,30 @@ def find_control(st: State, p):
     st.control = (p, c)
     w = HANDS.wand
     if VOICE is not None and w.pending is not None and w.pending[1] == p:
-        w.hold_at = (p, c["kind"] in ("text", "choice", "menu"))
+        w.hold_at = (p, c["kind"] in ("text", "choice", "menu"), helps(c))
         st.ui_queue.put(("field", c))
 
 
+def helps(c) -> bool:
+    """Does a pinch open a big helper here instead of clicking? Not on a wide slider: in a
+    video, a click goes where you point."""
+    if c.get("arrow") or (c["kind"] == "slider" and max(c["frame"][2:]) >= 300):
+        return False
+    return c["kind"] == "list" or c["kind"] in pickers.KINDS
+
+
+def set_control(st: State, c, value) -> bool:
+    return bool(AX.call({"cmd": "set_value", "of": c["id"], "value": value}, 8.0).get("result"))
+
+
 def show_options(st: State, c):
-    """Put the options of a list or menu up, big and numbered."""
+    """Put the options of a list or menu up, big and numbered; for a date, number or colour, a
+    calendar, number pad or swatches."""
+    if c["kind"] in pickers.KINDS:
+        if not (st.paused or st.stopped):
+            p = pickers.Picker(c, pickers.region())
+            open_choice(st, c, dict(id=c["id"], picker=p, **p.view()))
+        return
     got = AX.call({"cmd": "options", "of": c["id"]}, 3.0)
     if got.get("options") and not (st.paused or st.stopped):
         open_choice(st, c, got)
@@ -853,8 +871,9 @@ def open_choice(st: State, c, got):
         while st.choice is ch:
             time.sleep(0.4)
             busy = VOICE is not None and VOICE.busy.locked()
-            if st.choice is ch and not busy and (time.time() - ch["t"] > 25 or
-                                                 AX.call({"cmd": "still_open", "of": ch["id"]}).get("result") is False):
+            ask = "alive" if ch.get("picker") else "still_open"
+            if st.choice is ch and not busy and not ch.get("setting") and (
+                    time.time() - ch["t"] > (60 if ch.get("picker") else 25) or AX.call({"cmd": ask, "of": ch["id"]}).get("result") is False):
                 close_choice(st, ch)
     threading.Thread(target=watch, daemon=True).start()
 
@@ -865,17 +884,51 @@ def close_choice(st: State, ch=None, chosen=False):
     ch, st.choice = st.choice, None
     HANDS.wand.choosing = False
     st.ui_queue.put(("choice", None))
-    if not chosen:
+    if not chosen and not ch.get("picker"):
         AX.call({"cmd": "close", "of": ch["id"]})
 
 
+def use_picker(st: State, ch, value, stay, name=None):
+    """A cell of a helper was pinched, or a value said: set it, or show the next step."""
+    c = ch["control"]
+    if value is None and not stay:
+        return close_choice(st, ch)
+    if value is not None and not stay:
+        close_choice(st, ch, chosen=True)
+    ok = True
+    if value is not None:
+        ch["setting"] = True
+        st.ui_queue.put(("field", c))
+        ok = set_control(st, c, value)
+        ch["setting"] = False
+        if not ok:
+            from .voice import sound
+            sound("Basso")
+        if not (ok and stay):
+            hud(st, "done" if ok else "not_set", text=name or (pickers.shown(c["kind"], value, ch["picker"].r) if ok else ""))
+        st.ui_queue.put(("field", None))
+    if stay and st.choice is ch:
+        ch.update(ch["picker"].view(), t=time.time())
+        st.ui_queue.put(("choice", ch))
+
+
 def choose_option(st: State, ch, i):
-    if st.choice is not ch:
+    if st.choice is not ch or ch.get("setting"):
         return
+    if ch.get("picker"):
+        cells = ch["options"]
+        return use_picker(st, ch, *ch["picker"].pick(i)) if i < len(cells) and cells[i]["act"] else None
     name = ch["options"][i]["name"]
     got = AX.call({"cmd": "choose", "of": ch["id"], "i": i, "name": name})
     if got.get("options"):                   # it leads to a further menu
         return open_choice(st, ch["control"], got)
+    if got.get("done") and ch["control"]["kind"] == "list":      # several can be ticked: stay
+        time.sleep(0.15)
+        got = AX.call({"cmd": "options", "of": ch["control"]["id"]}, 3.0)
+        if got.get("options") and st.choice is ch:
+            ch.update(got, t=time.time())
+            st.ui_queue.put(("choice", ch))
+        return
     close_choice(st, ch, chosen=bool(got.get("done")))
     st.ui_queue.put(("field", ch["control"]))            # answer where it was asked
     if got.get("done"):
@@ -932,6 +985,18 @@ def do_gesture(st: State, ev):
         if st.choice is None:
             threading.Thread(target=find_control, args=(st, val), daemon=True).start()
         return
+    if kind == "helper":                                   # pinched a date, number, colour…
+        st.ui_queue.put(("press", None))
+        held, st.control = st.control, None
+        if held and held[0] == val and st.choice is None:
+            def show(c=held[1]):
+                AX.call({"cmd": "focus", "of": c["id"]}, 3.0)
+                show_options(st, c)
+                st.ui_queue.put(("field", None))
+            threading.Thread(target=show, daemon=True).start()
+        else:
+            st.ui_queue.put(("field", None))
+        return
     if kind == "pick":
         st.ui_queue.put(("press", None))
         st.ui_queue.put(("pick", val))
@@ -947,7 +1012,7 @@ def do_gesture(st: State, ev):
                 return
             mode = "dictate" if c["kind"] == "text" else "choose"
             VOICE.control = c
-            if c["kind"] in ("choice", "menu", "radio") and st.choice is None:
+            if (c["kind"] in ("choice", "menu", "radio", "list") or c["kind"] in pickers.KINDS) and st.choice is None:
                 threading.Thread(target=show_options, args=(st, c), daemon=True).start()
             st.dictating = mode if VOICE.begin(mode) else False
             if not st.dictating:
@@ -1264,6 +1329,9 @@ class UI:
         "cal_failed": ("exclamationmark.triangle.fill", "#ff9f0a", "cal_failed", "cal_failed_sub", None, 4.0),
         "next_field": ("arrow.turn.down.right", "#30d158", "next_field", None, None, 1.8),
         "last_field": ("checkmark.rectangle", "#ff9f0a", "last_field", "last_field_sub", None, 3.5),
+        "say_hour": ("clock", "#0a84ff", "say_hour", "say_hour_sub", None, 4.0),
+        "not_set": ("exclamationmark.circle", "#ff9f0a", "not_set", "not_set_sub", None, 3.5),
+        "find_file": ("magnifyingglass", "#0a84ff", "find_file", "find_file_sub", None, 4.0),
         "no_option": ("list.number", "#ff9f0a", "no_option", "no_option_sub", None, 3.5),
         "reading": ("pencil.and.scribble", "#0a84ff", "reading", None, "spinner", None),
         "typed": ("character.cursor.ibeam", "#30d158", "typed", None, None, 2.4),
@@ -1831,7 +1899,8 @@ class UI:
             self.listening = True
             key = {"claude": "listening_ai", "dictate": "listening_field"}.get(ev.get("mode"), "listening_cmd")
             if ev.get("mode") == "choose" and VOICE.control:
-                key = {"switch": "listening_switch", "slider": "listening_slider"}.get(VOICE.control["kind"], "listening_list")
+                k = VOICE.control["kind"]
+                key = "listening_" + (k if k in ("switch", "file", "list") or k in pickers.KINDS else "choice")
             self.pill.show(d, "waveform", "#ff375f", self.N.T("listening"), self._t(key), "meter", near=self._near())
             self.outline.paint("#ff375f")
             return
@@ -1947,7 +2016,8 @@ class UI:
                 elif kind == "choice":
                     if arg:
                         self.choices.show(arg, macos.display_at(*middle(arg["control"]["frame"]), st.displays)
-                                          or self.N.active_display(st))
+                                          or self.N.active_display(st),
+                                          self.choices.page if self.choices.visible and self.choices.ch is arg else 0)
                         if self.listening:             # it was beside the control: move it out of the way
                             self.pill.move(self._near())
                     else:
@@ -2520,7 +2590,7 @@ def main():
         if args.voice and VOICE is None and permissions.allowed("microphone"):
             from . import actions
             args.home = str(HOME)
-            VOICE = actions.VoiceController(st, AX, args, log, take_crop, make_pin, choose_option, close_choice)
+            VOICE = actions.VoiceController(st, AX, args, log, take_crop, make_pin, choose_option, close_choice, use_picker)
             VOICE.rec.mic = st.mic or args.mic
             log("microphone:", (devices.pick_microphone(VOICE.rec.mic) or {}).get("name"))
             threading.Thread(target=VOICE.warm_up, daemon=True).start()

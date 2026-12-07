@@ -256,8 +256,15 @@ All of these use the same webcam and stay on your Mac.
     - a **list, menu, radio buttons or tabs** show their options big and numbered: say the name or the number. Where nothing is ticked yet, or in a menu that does things, only an exact name or a number counts;
     - a **switch or checkbox**: "on" or "off";
     - a **slider**: "40 percent", "half", "a bit more";
+    - a **number**: "12", "two more"; a **rating**: "4";
+    - a **date, time, month or week**: "next Friday", "half past two", "tomorrow at 3 pm". If you only say the day, it asks for the hour;
+    - a **colour** (Chrome): "dark green";
+    - a **list with several choices**: "ham and onion". Naming ones that are all ticked already unticks them;
+    - a **file** button opens the file window and searches it for the name you say;
+    - **email, phone and web address** fields write it properly: "ana at example dot com" becomes ana@example.com;
     - move your hand while holding to drag instead;
   - **pinch a list or menu** (no hold) for the same big numbered options, and pinch the one you want. Pinch outside to close it;
+  - **pinch a date, time, number, colour or small slider** for a helper made for the hand: a big calendar (pinch its title to jump years), a clock, a number pad, colour swatches or slider steps. Wide sliders, such as a video's, still take a plain click. Safari and apps open their own colour panel;
   - a quick **pinch** without the wand clicks the element your eyes selected;
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - an **open palm** held for a second pauses or resumes;

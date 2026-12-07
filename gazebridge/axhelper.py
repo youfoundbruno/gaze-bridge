@@ -43,6 +43,10 @@ def main():
                 info = {"result": controls.close(q["of"])}
             elif cmd == "set_value":
                 info = {"result": controls.set_value(q["of"], q["value"])}
+            elif cmd in ("alive", "focus"):
+                info = {"result": getattr(controls, cmd)(q["of"])}
+            elif cmd == "find_file":
+                info = {"result": controls.find_file(q["of"], q["text"])}
             elif cmd == "next_field":
                 info = controls.next_field()
             else:

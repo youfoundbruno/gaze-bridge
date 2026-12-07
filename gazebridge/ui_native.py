@@ -150,7 +150,14 @@ S = {
         slow="Tracking is slow", slow_sub="Close a heavy app, or add some light",
         moving="You're moving", moving_sub="Stand or sit still for a moment to be precise",
         cal_soon="Calibration starts in a moment.   Esc cancels.",
-        listening_list="Say the name or its number", listening_switch="Say on or off",
+        listening_choice="Say the name or its number", listening_list="Say one name, or several",
+        listening_date="Say a day, like “next Friday”", listening_time="Say a time, like “half past two”",
+        listening_datetime="Say a day and time, like “tomorrow at 3 pm”", listening_month="Say a month, like “March 2027”",
+        listening_week="Say “next week” or a week number", listening_number="Say a number, more or less",
+        listening_color="Say a colour", listening_file="Say part of the file's name", list_done="Done",
+        not_set="It didn't take that", not_set_sub="This field may not allow that value",
+        find_file="Pick your file", find_file_sub="Pinch it, then Open", say_hour="And at what time?",
+        say_hour_sub="Pinch the hour, or hold and say it", listening_switch="Say on or off",
         listening_slider="Say a number, more or less", more_options="More…",
         no_option="That's not on the list", no_option_sub="Say a name or number, or pinch one",
         next_field="Next field", last_field="That was the last field", last_field_sub="Pinch the button to send the form",
@@ -269,7 +276,14 @@ S = {
         slow="O seguimento está lento", slow_sub="Feche uma app pesada ou dê mais luz",
         moving="Está em movimento", moving_sub="Pare um momento para ser preciso",
         cal_soon="A calibração começa já a seguir.   Esc cancela.",
-        listening_list="Diga o nome ou o número", listening_switch="Diga ligar ou desligar",
+        listening_choice="Diga o nome ou o número", listening_list="Diga um nome, ou vários",
+        listening_date="Diga um dia, como “sexta-feira”", listening_time="Diga as horas, como “três e meia”",
+        listening_datetime="Diga o dia e a hora, como “amanhã às 15h”", listening_month="Diga um mês, como “março de 2027”",
+        listening_week="Diga “próxima semana” ou o número da semana", listening_number="Diga um número, mais ou menos",
+        listening_color="Diga uma cor", listening_file="Diga parte do nome do ficheiro", list_done="Concluído",
+        not_set="Não foi aceite", not_set_sub="Este campo pode não permitir esse valor",
+        find_file="Escolha o ficheiro", find_file_sub="Aponte, junte os dedos e depois Abrir", say_hour="E a que horas?",
+        say_hour_sub="Escolha a hora, ou segure e diga", listening_switch="Diga ligar ou desligar",
         listening_slider="Diga um número, mais ou menos", more_options="Mais…",
         no_option="Isso não está na lista", no_option_sub="Diga um nome ou número, ou aponte e junte os dedos",
         next_field="Campo seguinte", last_field="Era o último campo", last_field_sub="Use o botão para enviar o formulário",
@@ -660,26 +674,7 @@ class ChoicePanel:
         self.panel.setHasShadow_(True)
         self.on_click = on_click
 
-    def show(self, ch, d, page=0):
-        self.ch, self.d, self.page = ch, d, page
-        opts, f = ch["options"], ch.get("box") or ch["control"]["frame"]      # right over the real menu
-        rows = max(3, int((d["h"] - 190) // self.ROW))             # room for the menu bar and the voice pill
-        names = [label(o["name"], 16, NSFontWeightMedium) for o in opts]
-        for t in names:
-            t.sizeToFit()
-        col = int(min(self.MAX_W, max(self.MIN_W, f[2] + 8, max(t.frame().size.width for t in names) + 110)))
-        cols = max(1, min(self.COLS, int((d["w"] - 40) // col)))
-        fit = rows * cols
-        paged = len(opts) > fit
-        per = fit - 1 if paged else fit
-        self.pages = -(-len(opts) // per)
-        here = list(range(page * per, min(len(opts), (page + 1) * per)))
-        cells = here + (["more"] if paged else [])
-        tall = min(rows, len(cells))
-        wide = -(-len(cells) // tall)
-        w, h = col * wide + 12, tall * self.ROW + 12
-        x = min(max(f[0] + f[2] / 2 - w / 2, d["x"] + 12), d["x"] + d["w"] - w - 12)
-        y = min(max(f[1] - 6, d["y"] + 34), d["y"] + d["h"] - h - 90)
+    def _glass(self, w, h):
         glass, _ = glass_view(NSMakeRect(0, 0, w, h), 18)
         host = ClickView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
         host.on_click = self.on_click
@@ -691,16 +686,100 @@ class ChoicePanel:
         self.light.setBackgroundColor_(color("#0a84ff", 0.28).CGColor())
         self.light.setHidden_(True)
         host.layer().addSublayer_(self.light)
+        return glass, host
+
+    def _up(self, glass, host, frame):
+        if NSGlassEffectView is not None:
+            glass.setContentView_(host)
+        else:
+            glass.addSubview_(host)
+        self.panel.setContentView_(glass)
+        self.frame, self.at = frame, None
+        self.panel.setFrame_display_(cocoa_rect(self.main_h, *frame), True)
+        self.panel.orderFrontRegardless()
+        self.panel.invalidateShadow()
+        self.visible = True
+
+    def _grid(self, ch, d):
+        """A calendar, clock, number pad, colours or slider steps, under the field it's for."""
+        g, f = ch["grid"], ch["control"]["frame"]
+        cols, (cw, rh) = g["cols"], g["size"]
+        rows, at = [], cols
+        for i, o in enumerate(ch["options"]):
+            if at + o["span"] > cols:
+                rows.append([])
+                at = 0
+            rows[-1].append((i, at, o))
+            at += o["span"]
+        w, h = cols * cw + 20, len(rows) * rh + 20
+        below = f[1] + f[3] + 10
+        y = below if below + h + 90 <= d["y"] + d["h"] else f[1] - h - 10
+        y = min(max(y, d["y"] + 34), d["y"] + d["h"] - h - 12)
+        x = min(max(f[0] + f[2] / 2 - w / 2, d["x"] + 12), d["x"] + d["w"] - w - 12)
+        glass, host = self._glass(w, h)
+        self.cells = []
+        for r, row in enumerate(rows):
+            for i, c, o in row:
+                cx, cy, wide = 10 + c * cw, h - 10 - (r + 1) * rh, o["span"] * cw
+                if o["act"]:
+                    self.cells.append((i, (cx, cy, wide, rh)))
+                if o["on"] or o.get("today") or o.get("swatch") or o.get("accent"):
+                    spot = Q.CALayer.layer()
+                    spot.setFrame_(((cx + 4, cy + 4), (wide - 8, rh - 8)))
+                    spot.setCornerRadius_(12)
+                    if o.get("swatch") or o["on"] or o.get("accent"):
+                        spot.setBackgroundColor_(color(o.get("swatch") or "#0a84ff").CGColor())
+                    if o.get("swatch") or (o.get("today") and not o["on"]):
+                        spot.setBorderWidth_(0.5 if o.get("swatch") else 1.5)
+                        spot.setBorderColor_((NSColor.separatorColor() if o.get("swatch") else color("#0a84ff")).CGColor())
+                    host.layer().insertSublayer_below_(spot, self.light)
+                if o["name"] and not o.get("swatch"):
+                    tint = NSColor.whiteColor() if o["on"] or o.get("accent") else NSColor.secondaryLabelColor() if o.get("dim") \
+                        else color("#0a84ff") if o["act"] and o["name"] in "«‹›»⌫+−" else None
+                    t = label(o["name"], 13 if o.get("dim") and not o.get("bold") else 18,
+                              NSFontWeightSemibold if o.get("bold") or o["on"] else NSFontWeightMedium, tint)
+                    t.setAlignment_(1)
+                    t.sizeToFit()
+                    th = t.frame().size.height
+                    t.setFrame_(NSMakeRect(cx + 1, cy + (rh - th) / 2, wide - 2, th))
+                    host.addSubview_(t)
+        self._up(glass, host, (x, y, w, h))
+
+    def show(self, ch, d, page=0):
+        self.ch, self.d, self.page = ch, d, page
+        if ch.get("grid"):
+            return self._grid(ch, d)
+        opts, f = ch["options"], ch.get("box") or ch["control"]["frame"]      # right over the real menu
+        rows = max(3, int((d["h"] - 190) // self.ROW))             # room for the menu bar and the voice pill
+        names = [label(o["name"], 16, NSFontWeightMedium) for o in opts]
+        for t in names:
+            t.sizeToFit()
+        col = int(min(self.MAX_W, max(self.MIN_W, f[2] + 8, max(t.frame().size.width for t in names) + 110)))
+        cols = max(1, min(self.COLS, int((d["w"] - 40) // col)))
+        fit = rows * cols
+        many = ch["control"]["kind"] == "list"
+        paged = len(opts) > fit - many
+        per = fit - many - paged
+        self.pages = -(-len(opts) // per)
+        here = list(range(page * per, min(len(opts), (page + 1) * per)))
+        cells = here + (["more"] if paged else []) + (["done"] if many else [])
+        tall = min(rows, len(cells))
+        wide = -(-len(cells) // tall)
+        w, h = col * wide + 12, tall * self.ROW + 12
+        x = min(max(f[0] + f[2] / 2 - w / 2, d["x"] + 12), d["x"] + d["w"] - w - 12)
+        y = min(max(f[1] - 6, d["y"] + 34), d["y"] + d["h"] - h - 90)
+        glass, host = self._glass(w, h)
         self.cells = []
         for k, i in enumerate(cells):
             cx, cy = 6 + (k // tall) * col, h - 6 - (k % tall + 1) * self.ROW
-            self.cells.append((i, (cx, cy)))
-            o = opts[i] if i != "more" else dict(name=T("more_options"), on=False, more=True)
+            self.cells.append((i, (cx, cy, col, self.ROW)))
+            own = {"more": T("more_options"), "done": T("list_done")}.get(i)
+            o = dict(name=own, on=False, more=i == "more") if own else opts[i]
             mid = cy + self.ROW / 2
-            n = label("" if i == "more" else str(i + 1), 15, NSFontWeightSemibold, color("#0a84ff"))
+            n = label("" if own else str(i + 1), 15, NSFontWeightSemibold, color("#0a84ff"))
             n.setAlignment_(2)                                     # right, against the name
             n.setFrame_(NSMakeRect(cx + 8, mid - 10, 36, 20))
-            t = names[i] if i != "more" else label(o["name"], 16, NSFontWeightMedium)
+            t = names[i] if not own else label(own, 16, NSFontWeightSemibold, color("#0a84ff"))
             t.setFrame_(NSMakeRect(cx + 52, mid - 11, col - 92, 22))
             host.addSubview_(n)
             host.addSubview_(t)
@@ -714,21 +793,12 @@ class ChoicePanel:
                 hair.setFrame_(((cx + 52, cy + self.ROW), (col - 64, 0.5)))
                 hair.setBackgroundColor_(NSColor.separatorColor().CGColor())
                 host.layer().addSublayer_(hair)
-        if NSGlassEffectView is not None:
-            glass.setContentView_(host)
-        else:
-            glass.addSubview_(host)
-        self.panel.setContentView_(glass)
-        self.col, self.frame, self.at = col, (x, y, w, h), None
-        self.panel.setFrame_display_(cocoa_rect(self.main_h, x, y, w, h), True)
-        self.panel.orderFrontRegardless()
-        self.panel.invalidateShadow()
-        self.visible = True
+        self._up(glass, host, (x, y, w, h))
 
     def _cell(self, px, py):
         x, y, w, h = self.frame
         u, v = px - x, h - (py - y)
-        return next((c for c in self.cells if c[1][0] <= u < c[1][0] + self.col and c[1][1] <= v < c[1][1] + self.ROW), None)
+        return next((c for c in self.cells if c[1][0] <= u < c[1][0] + c[1][2] and c[1][1] <= v < c[1][1] + c[1][3]), None)
 
     def point(self, p):
         """Light up the row under the pointer."""
@@ -740,7 +810,7 @@ class ChoicePanel:
         Q.CATransaction.setDisableActions_(True)
         self.light.setHidden_(c is None)
         if c:
-            self.light.setFrame_(((c[1][0] + 2, c[1][1] + 2), (self.col - 4, self.ROW - 4)))
+            self.light.setFrame_(((c[1][0] + 2, c[1][1] + 2), (c[1][2] - 4, c[1][3] - 4)))
         Q.CATransaction.commit()
 
     def hit(self, px, py):
@@ -751,6 +821,8 @@ class ChoicePanel:
         if c is None:
             x, y, w, h = self.frame
             return "more" if x <= px <= x + w and y <= py <= y + h else None      # the rim: nothing happens
+        if c[0] == "done":
+            return None
         if c[0] == "more":
             self.show(self.ch, self.d, (self.page + 1) % self.pages)
         return c[0]

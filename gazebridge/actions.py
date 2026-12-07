@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ai, macos, spoken
+from . import ai, macos, pickers, spoken
 from .spoken import NEGATED, normalize
 from .voice import Recorder, Transcriber, silent, sound
 
@@ -73,10 +73,10 @@ def quick_command(t: str) -> str | None:
 
 
 class VoiceController:
-    def __init__(self, st, ax, args, log, take_crop, make_pin, choose_option=None, close_choice=None):
+    def __init__(self, st, ax, args, log, take_crop, make_pin, choose_option=None, close_choice=None, use_picker=None):
         self.st, self.ax, self.args, self.log = st, ax, args, log
         self.take_crop, self.make_pin = take_crop, make_pin
-        self.choose_option, self.close_choice = choose_option, close_choice
+        self.choose_option, self.close_choice, self.use_picker = choose_option, close_choice, use_picker
         self.control = None                 # the list, switch or slider the wand is holding
         self.rec = Recorder(args.mic)
         self.stt = Transcriber(args.whisper_model)
@@ -380,7 +380,8 @@ class VoiceController:
         snap = self.snapshot
         snap["ready"].wait(3)
         app = (snap.get("info") or {}).get("bundle_id")
-        text = ai.plain(text)
+        c = self.control or {}
+        text = spoken.written(ai.plain(text), c.get("type"), c.get("one_line", False)) if c.get("kind") == "text" else ai.plain(text)
         self._typed_in = None
         if not app or not macos.wait_front(app, 1.0) or not macos.paste_items([("text", text)], only_in=app):
             return self._not_sent(text, "the text field's app isn't in front")
@@ -390,25 +391,49 @@ class VoiceController:
     def _likely(self, mode):
         """The names on the list, so that short answers are heard right."""
         ch = self.st.choice if mode in ("choose", "command") else None
-        return ", ".join(o["name"] for o in ch["options"][:40])[:400] if ch else None
+        return ", ".join(o["name"] for o in ch["options"][:40])[:400] if ch and not ch.get("picker") else None
 
     def _choose(self, text):
         """Set the held control, or pick from the list that's up. A menu does things, so there
         only an exact name or a number counts."""
         c = self.control
-        if c["kind"] in ("choice", "menu", "radio"):
+        if c["kind"] == "file":
+            ok = self.ax.call({"cmd": "find_file", "of": c["id"], "text": text.strip(" .")}, 8.0).get("result")
+            self.st.ui_queue.put(("field", None))                # don't cover the files
+            return self.hud("find_file" if ok else "changed")
+        if c["kind"] in ("choice", "menu", "radio", "list") or c["kind"] in pickers.KINDS:
             end = time.time() + 1.5
             while self.st.choice is None and time.time() < end:
                 time.sleep(0.05)
             ch = self.st.choice
+            if ch and ch.get("picker"):
+                value = ch["picker"].say(text)
+                if value is not None:
+                    return self.use_picker(self.st, ch, value, False)
+                self.use_picker(self.st, ch, None, True)         # the day is in, now the hour
+                if ch["picker"].chosen:
+                    return self.hud("say_hour")
+                sound("Basso")
+                return self.hud("not_understood", text=text)
+            if ch and c["kind"] == "list":
+                names = [o["name"] for o in ch["options"]]
+                said = spoken.several(text, names) or []
+                # naming them ticks them; when all of them are ticked already, it unticks them
+                for i in [i for i in said if not ch["options"][i]["on"]] or said:
+                    self.choose_option(self.st, ch, i)
+                    if not (self.st.choice is ch and [o["name"] for o in ch["options"]] == names):
+                        return None
+                if said:
+                    self.close_choice(self.st, ch)
+                    return self.hud("done", text=text.strip(" ."))
             # web pages call a menu with "Delete" in it a list too: a real one has something ticked
             exact = c["kind"] == "menu" or not (ch and any(o["on"] for o in ch["options"]))
-            i = spoken.option(text, [o["name"] for o in ch["options"]], exact) if ch else None
+            i = spoken.option(text, [o["name"] for o in ch["options"]], exact) if ch and c["kind"] != "list" else None
             if i is not None:
                 return self.choose_option(self.st, ch, i)
             sound("Basso")
             return self.hud("no_option", text=text)
-        value = spoken.switch(text, c["on"]) if c["kind"] == "switch" else spoken.amount(text, c["value"], c["lo"], c["hi"])
+        value = spoken.switch(text, c["on"])
         if value is None:
             sound("Basso")
             return self.hud("not_understood", text=text)

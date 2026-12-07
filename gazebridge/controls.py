@@ -1,27 +1,51 @@
 """Form controls, in apps and in web pages alike: what the wand is holding, the options of
-an open menu, choosing one, switches and sliders, and the next field of a form.
+an open menu, choosing one, switches, sliders, numbers, dates, times, colours and files, and
+the next field of a form.
 
 Runs in the accessibility helper (axhelper.py). Never reads a password field."""
 from __future__ import annotations
 
+import datetime as dt
 import re
 import time
 
 import Quartz
 from ApplicationServices import (AXUIElementCopyActionNames, AXUIElementCopyElementAtPosition, AXUIElementGetPid,
+                                 AXUIElementIsAttributeSettable,
                                  AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout)
+
+from Foundation import NSDate, NSRunLoop
 
 from . import macos
 from .macos import PRESSED, TEXT_INPUT_ROLES, _attr, _frame, _label, _text
+from .spoken import normalize
 
 MENUS = {"AXPopUpButton": "choice", "AXMenuButton": "menu", "AXMenuBarItem": "menu"}
+DATES = {"AXDateField", "AXTimeField", "AXDateTimeArea"}
+PARTS = (("ampm", r"am ?/ ?pm|a\.?m\.?/p"), ("minute", r"minut"), ("second", r"second|segundo|sekund"), ("hour", r"hour|hora|heure|stunde|ore\b"),
+         ("week", r"week|semana|semaine|woche|settimana"), ("day", r"\bday|\bdia|\bd[ií]a|\bjour|\btag\b|giorno"),
+         ("month", r"month|m[eê]s\b|mois|monat|mese"), ("year", r"year|\bano|a[nñ]o|ann[eé]e|jahr|anno"))
+TYPES = (("email", r"e-?mail|correio eletr"), ("tel", r"phone|telef|telem|\btel\b|mobile"), ("url", r"\burl\b|web ?site|\bsite\b|web address"))
+NO_FILE = re.compile(r"no files? (chosen|selected)|nenhum (ficheiro|arquivo) |: [^:]+\.\w{2,5}$", re.I)
 MENU_LEVEL = 101                       # the window level of every open menu
 _held = None                           # (number, element, kind)
+_moved_to = None                       # the field thumbs up went to last
 _options = (None, [], None)            # (number, [(element, name)], the menu or None)
 
 
 def _role(el):
     return _text(_attr(el, "AXRole"))
+
+
+def _front() -> int | None:
+    """The app in front. This process has no event loop, so let the news in first."""
+    NSRunLoop.currentRunLoop().runMode_beforeDate_("kCFRunLoopDefaultMode", NSDate.dateWithTimeIntervalSinceNow_(0.01))
+    app = macos.NSWorkspace.sharedWorkspace().frontmostApplication()
+    return app.processIdentifier() if app else None
+
+
+def _settable(el, name):
+    return bool(AXUIElementIsAttributeSettable(el, name, None)[1])
 
 
 def _bundle(el):
@@ -39,8 +63,8 @@ def _name(el):
 
 
 def at(x, y) -> dict:
-    """The control under a point: {kind: text | choice | menu | radio | switch | slider, ...},
-    or {} when it's something else."""
+    """The control under a point: {kind: text | choice | menu | radio | switch | slider | number |
+    date | time | datetime | month | week | color | list | file, ...}, or {} when it's something else."""
     el = macos.find_element_at(x, y)
     return _describe(el) or (_describe(_deeper(el, x, y)) if el is not None and _role(el) in ("AXGroup", "AXWebArea") else {})
 
@@ -60,17 +84,126 @@ def _deeper(el, x, y, max_nodes=400):
     return None
 
 
+def _field_of(el, up=6):
+    """The whole field that el is a part of: the date around its day, the number field around its arrows."""
+    node = el
+    for _ in range(up):
+        if node is None or _role(node) in EDGES:
+            break
+        if _role(node) in DATES or (node != el and _role(node) == "AXList" and _listbox(node)) or (_role(node) == "AXTextField" and node != el and _role(el) == "AXIncrementor"):
+            return node
+        node = _attr(node, "AXParent")
+    return el
+
+
+def _listbox(el):
+    """A list that takes the keyboard, to choose one or several from (<select multiple>), not just any list."""
+    kids = _attr(el, "AXChildren") or []
+    return bool(kids) and _role(kids[0]) == "AXStaticText" and _settable(el, "AXFocused") \
+        and _attr(kids[0], "AXSelected") is not None and "AXPress" in (AXUIElementCopyActionNames(kids[0], None)[1] or ())
+
+
+def _dropped_down(el, max_nodes=1500, max_s=0.3):
+    """Is this list a drop-down some control on the page has open? Its rows just want a click."""
+    if _settable(_attr(el, "AXChildren")[0], "AXSelected"):
+        return False                       # Safari: only a real list says this
+    while el is not None and _role(el) != "AXWebArea":
+        el = _attr(el, "AXParent")
+    todo, seen, t = [el] if el is not None else [], 0, time.time()
+    while todo and seen < max_nodes and time.time() - t < max_s:
+        node = todo.pop()
+        seen += 1
+        if _role(node) in ("AXPopUpButton", "AXComboBox", "AXMenuButton", "AXButton") and _attr(node, "AXExpanded"):
+            return True
+        todo.extend(_attr(node, "AXChildren") or [])
+    return bool(todo)                      # too big a page to be sure
+
+
+def _file(el):
+    return _text(_attr(el, "AXSubrole")) == "AXFileUploadButton" or bool(_in_page(el) and NO_FILE.search(_name(el)))
+
+
+def _in_page(el, up=40):
+    while el is not None and up:
+        if _role(el) == "AXWebArea":
+            return True
+        el, up = _attr(el, "AXParent"), up - 1
+    return False
+
+
+def _parts(el, max_nodes=40) -> list:
+    """[(what, part)] of a web date or time field, in order."""
+    found, todo, seen = [], [el], 0
+    while todo and seen < max_nodes:
+        node = todo.pop()
+        seen += 1
+        if _role(node) == "AXIncrementor":
+            found.append(node)
+            continue
+        todo.extend(reversed(list(_attr(node, "AXChildren") or [])))
+    own, out = _name(el), []
+    for p in found:
+        name = _name(p)
+        if own and name.endswith(own):
+            name = name[:-len(own)]        # Chrome adds the field's own name: "Day Birthday"
+        out.append((next((k for k, r in PARTS if re.search(r, name, re.I)), None if name.strip() else "ampm"), p))
+    kinds = {k for k, _ in out}            # an app's date picker has arrows with no name: not parts
+    return out if None not in kinds and kinds - {"ampm"} else []
+
+
+def _num(v):
+    try:
+        v = float(v)
+        return v if abs(v) < 1e15 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _when(el) -> dict:
+    """A date or time field: its kind, and its value as text (2026-12-24T09:45)."""
+    v = _attr(el, "AXValue")
+    parts = _parts(el)
+    if not parts:
+        if not _settable(el, "AXValue") or not hasattr(v, "timeIntervalSince1970"):
+            return {}
+        has = int(_num(_attr(el, "AXDateTimeComponents")) or 0xEC)         # an app's own date picker
+        kind = "time" if not has & 0xE0 else "datetime" if has & 0xC else "date"
+        at = dt.datetime.fromtimestamp(v.timeIntervalSince1970()).isoformat()[:16]
+        return dict(kind=kind, value=at[11:] if kind == "time" else at[:10] if kind == "date" else at)
+    got = {k: _num(_attr(p, "AXValue")) for k, p in parts}
+    kind = "week" if "week" in got else "time" if "year" not in got else "datetime" if "hour" in got else "date" if "day" in got else "month"
+    if not all(v for k, v in got.items() if k in ("day", "month", "year", "week")):
+        return dict(kind=kind, value=None)
+    n = {k: int(v or 0) for k, v in got.items()}
+    if kind == "time":
+        return dict(kind=kind, value=None)
+    return dict(kind=kind, value="%04d-W%02d" % (n["year"], n["week"]) if kind == "week" else
+                "%04d-%02d-%02d" % (n["year"], n["month"], n.get("day", 1)) if kind != "month" else "%04d-%02d" % (n["year"], n["month"]))
+
+
 def _describe(el) -> dict:
     global _held
+    arrow = el is not None and _text(_attr(el, "AXSubrole")) in ("AXIncrementArrow", "AXDecrementArrow")
+    el = _field_of(_attr(el, "AXParent") if arrow else el) if el is not None else None
     for _ in range(4):
         if el is None:
             return {}
-        role = _role(el)
+        role, sub = _role(el), _text(_attr(el, "AXSubrole"))
         if role in TEXT_INPUT_ROLES:
-            kind = None if _text(_attr(el, "AXSubrole")) == "AXSecureTextField" else "text"
+            kind = None if sub == "AXSecureTextField" else "text"
+        elif role == "AXButton":
+            kind = "switch" if sub == "AXSwitch" else "file" if _file(el) else None
+            if kind is None:
+                return {}
         else:
-            kind = MENUS.get(role) or {"AXCheckBox": "switch", "AXSwitch": "switch", "AXRadioButton": "radio",
-                                       "AXSlider": "slider", "AXIncrementor": "slider"}.get(role)
+            kind = MENUS.get(role) or {"AXCheckBox": "switch", "AXSwitch": "switch", "AXRadioButton": "radio", "AXSlider": "slider",
+                                       "AXIncrementor": "number", "AXColorWell": "color"}.get(role)
+            if role in DATES:
+                kind = "date"
+            elif role == "AXList":
+                if not _listbox(el) or _dropped_down(el):
+                    return {}
+                kind = "list"
             if kind is None and role not in ("AXStaticText", "AXImage", "AXGroup", "AXValueIndicator", "AXCell", "AXMenuItem", "AXUnknown"):
                 return {}
         if kind or role in TEXT_INPUT_ROLES:
@@ -81,17 +214,34 @@ def _describe(el) -> dict:
     f = _frame(el)
     if kind is None or not f or _attr(el, "AXEnabled") is False:
         return {}
-    out = dict(kind=kind, frame=f, name=_name(el), bundle_id=_bundle(el), pid=AXUIElementGetPid(el, None)[1])
+    out = dict(kind=kind, frame=f, name=_name(el), bundle_id=_bundle(el), pid=AXUIElementGetPid(el, None)[1],
+               arrow=arrow)                # a little up or down arrow: a pinch still clicks it
     if kind == "slider":
-        try:
-            out.update(value=float(_attr(el, "AXValue")), lo=float(_attr(el, "AXMinValue")), hi=float(_attr(el, "AXMaxValue")))
-        except (TypeError, ValueError):
-            return {}
-        if out["hi"] <= out["lo"]:
+        out.update(value=_num(_attr(el, "AXValue")), lo=_num(_attr(el, "AXMinValue")), hi=_num(_attr(el, "AXMaxValue")))
+        if None in (out["value"], out["lo"], out["hi"]) or out["hi"] <= out["lo"]:
             return {}
     elif kind == "switch":
         out["on"] = _attr(el, "AXValue") in (1, True, "1")
-    _held = (time.time(), el, kind)
+    elif kind == "date":
+        w = _when(el)
+        if not w:
+            return {}
+        out.update(w)
+    elif kind == "color":
+        if not _settable(el, "AXValue"):   # Safari and apps have only their own colour panel
+            return {}
+        out["value"] = None
+    elif kind == "text" and role == "AXTextField" and any(_role(k) == "AXIncrementor" for k in _attr(el, "AXChildren") or []):
+        kind = "number"                    # Safari
+    elif kind == "text":
+        hint = f"{_text(_attr(el, 'AXRoleDescription')) or ''} {out['name']}"
+        out["type"] = next((t for t, r in TYPES if re.search(r, hint, re.I)), None) if role == "AXTextField" else None
+        out["one_line"] = role != "AXTextArea"
+    if kind == "number":
+        lo, hi = _num(_attr(el, "AXMinValue")), _num(_attr(el, "AXMaxValue"))
+        real = lo is not None and hi is not None and hi > lo
+        out.update(kind=kind, value=_num(_attr(el, "AXValue")), lo=lo if real else None, hi=hi if real else None)
+    _held = (time.time(), el, out["kind"])
     return dict(out, id=_held[0])
 
 
@@ -107,9 +257,19 @@ def _list(menu, items) -> dict:
         kids = _attr(el, "AXChildren") or []
         out.append(dict(name=name, more=any(_role(k) == "AXMenu" for k in kids),
                         on=bool(_attr(el, "AXMenuItemMarkChar"))
-                        or _role(el) == "AXRadioButton" and _attr(el, "AXValue") in (1, True, "1")))
+                        or _role(el) == "AXRadioButton" and _attr(el, "AXValue") in (1, True, "1")
+                        or bool(menu is None and _attr(el, "AXSelected"))))
     _options = (time.time(), found, menu)
     return dict(id=_options[0], options=out, box=_frame(menu) if menu is not None else None) if found else {}
+
+
+def _items(menu) -> list:
+    """What can be chosen in a menu: in a web list with groups, what's inside each group."""
+    out = []
+    for k in _attr(menu, "AXChildren") or []:
+        inner = [x for x in _attr(k, "AXChildren") or [] if _role(x) == "AXMenuItem"]
+        out.extend(inner or [k])
+    return out
 
 
 def _menu_open(pid):
@@ -165,13 +325,15 @@ def options(n, wait=1.2) -> dict:
         box = _attr(el, "AXParent")
         kin = [k for k in _attr(box, "AXChildren") or [] if _role(k) == "AXRadioButton"] if box is not None else []
         return _list(None, kin) if len(kin) > 1 else {}
+    if kind == "list":
+        return _list(None, _attr(el, "AXChildren") or [])
     _, pid = AXUIElementGetPid(el, None)
     end = time.time() + wait
     while True:
         # a menu bar's menus are always there to read: wait until it's really open
         menu = _find_menu(el) if _role(el) != "AXMenuBarItem" or _menu_open(pid) else None
         if menu is not None:
-            got = _list(menu, _attr(menu, "AXChildren") or [])
+            got = _list(menu, _items(menu))
             if got:
                 return got
         if time.time() > end:
@@ -208,8 +370,7 @@ def choose(n, i, name) -> dict:
         pid = AXUIElementGetPid(el, None)[1]
         if done and _options[2] is not None and _role(_options[2]) != "AXList":
             time.sleep(0.25)
-            front = macos.NSWorkspace.sharedWorkspace().frontmostApplication()
-            if _menu_open(pid) is not None and front and front.processIdentifier() == pid:
+            if _menu_open(pid) is not None and _front() == pid:
                 macos.key(53)          # Chrome takes the choice but leaves its menu up: Esc
         return dict(done=done)
     f = _frame(el)                     # an option of a web list: a real click, if it's in view
@@ -233,21 +394,173 @@ def close(n):
         AXUIElementPerformAction(_options[2], "AXCancel")
 
 
+def alive(n) -> bool:
+    return _held is not None and _held[0] == n and _role(_held[1]) is not None
+
+
+def focus(n) -> bool:
+    """Bring the held control's window to the front and the keyboard to it."""
+    if not alive(n):
+        return False
+    el = _held[1]
+    pid = AXUIElementGetPid(el, None)[1]
+    w = _attr(el, "AXWindow")
+    if w is not None:
+        AXUIElementPerformAction(w, "AXRaise")
+    if _front() != pid:
+        AXUIElementSetAttributeValue(macos.AXUIElementCreateApplication(pid), "AXFrontmost", True)
+        end = time.time() + 1.0
+        while _front() != pid and time.time() < end:
+            time.sleep(0.04)
+    _keyboard_to(el)
+    return _front() == pid
+
+
+def _keyboard_to(el) -> bool:
+    """Web dates take the keyboard in their first part, not as a whole."""
+    parts = _parts(el) if _role(el) in DATES else []
+    el = parts[0][1] if parts else el
+    if AXUIElementSetAttributeValue(el, "AXFocused", True) != 0:
+        return False
+    time.sleep(0.12)
+    return _role(el) == "AXList" or _attr(el, "AXFocused") is not False      # a list hands it to one of its rows
+
+
+def _type(el, text, pid, clear=False, panel=False) -> bool:
+    """Type into one part of a field, only while it has the keyboard. panel: a file window, which
+    macOS runs outside the app, so the keys can't be sent to the app itself."""
+    AXUIElementSetAttributeValue(el, "AXFocused", True)
+    time.sleep(0.06)
+    if _front() != pid or _attr(el, "AXFocused") is False:
+        return False
+    if clear:
+        macos.key(0, cmd=True)             # select all
+        time.sleep(0.03)
+    for ch in text:
+        for down in (True, False):
+            e = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
+            Quartz.CGEventKeyboardSetUnicodeString(e, 1, ch)
+            Quartz.CGEventSetFlags(e, 0)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, e) if panel else Quartz.CGEventPostToPid(pid, e)
+        time.sleep(0.015)
+    return True
+
+
+def _set_when(el, value, pid) -> bool:
+    parts = _parts(el)
+    date, _, clock = value.partition("T") if "T" in value else ("", "", value) if ":" in value else (value, "", "")
+    if not parts:
+        now = dt.datetime.fromtimestamp(_attr(el, "AXValue").timeIntervalSince1970())
+        if date:
+            now = now.replace(**dict(zip(("year", "month", "day"), map(int, date.split("-")))))
+        if clock:
+            now = now.replace(hour=int(clock[:2]), minute=int(clock[3:5]), second=0)
+        new = NSDate.dateWithTimeIntervalSince1970_(now.timestamp())
+        AXUIElementSetAttributeValue(el, "AXValue", new)
+        time.sleep(0.05)
+        got = _attr(el, "AXValue")
+        return got is not None and abs(got.timeIntervalSince1970() - now.timestamp()) < 60
+    want = {}
+    if "W" in date:
+        want = dict(year=int(date[:4]), week=int(date[6:]))
+    elif date:
+        want = dict(zip(("year", "month", "day"), map(int, date.split("-"))))
+    half = any(k == "ampm" for k, _ in parts)
+    if clock:
+        h = int(clock[:2])
+        want.update(hour=(h - 1) % 12 + 1 if half else h, minute=int(clock[3:5]), second=0, ampm="P" if h >= 12 else "A")
+    if not focus(_held[0]):
+        return False
+    for k, p in parts:
+        if k in want and not _type(p, want[k] if k == "ampm" else f"{want[k]:04d}" if k == "year" else f"{want[k]:02d}", pid):
+            return False
+    time.sleep(0.2)
+    return all(_num(_attr(p, "AXValue")) == want[k] for k, p in parts if k in want and k != "ampm")
+
+
+def _set_color(el, value) -> bool:
+    """Chrome: its colour panel has a box each for red, green and blue."""
+    rgb = [int(value[i:i + 2], 16) for i in (1, 3, 5)]
+    if not focus(_held[0]):
+        return False
+    AXUIElementSetMessagingTimeout(el, 0.5)
+    AXUIElementPerformAction(el, "AXPress")
+    end, boxes = time.time() + 2, []
+    while len(boxes) != 3 and time.time() < end:
+        time.sleep(0.1)
+        boxes = [b for k in _attr(el, "AXChildren") or [] for b in _inside(k)[0] if _role(b) == "AXTextField"]
+    pid = AXUIElementGetPid(el, None)[1]
+    done = len(boxes) == 3 and all(_type(b, str(v), pid, clear=True) for b, v in zip(boxes, rgb))
+    time.sleep(0.15)
+    if _front() == pid:
+        macos.key(macos.KEY_RETURN if done else 53)
+        time.sleep(0.25)
+    got = re.findall(r"[\d.]+", _text(_attr(el, "AXValue")) or "")
+    return done and len(got) >= 3 and all(abs(float(g) * 255 - v) < 2 for g, v in zip(got, rgb))
+
+
+def find_file(n, text) -> bool:
+    """Open the held field's file window and search it for what was said."""
+    text = " ".join(text.split())
+    if not text or not alive(n) or _held[2] != "file" or not focus(n):
+        return False
+    el = _held[1]
+    pid = AXUIElementGetPid(el, None)[1]
+    app = macos.AXUIElementCreateApplication(pid)
+    before = _attr(app, "AXFocusedUIElement")
+    AXUIElementSetMessagingTimeout(el, 0.5)
+    AXUIElementPerformAction(el, "AXPress")
+    end = time.time() + 4
+    while time.time() < end:
+        time.sleep(0.3)
+        now = _attr(app, "AXFocusedUIElement")
+        if now is None or now == before or _front() != pid:
+            continue
+        if _text(_attr(now, "AXSubrole")) == "AXSearchField" and not _in_page(now):
+            _type(now, text, pid, clear=True, panel=True)
+            time.sleep(0.3)
+            return normalize(_text(_attr(now, "AXValue")) or "") == normalize(text)
+        if not _in_page(now):
+            macos.key(3, cmd=True)         # ⌘F: the file window's own search
+    return False
+
+
 def set_value(n, value) -> bool:
-    """Turn the held switch on or off, or move the held slider."""
+    """Set the held switch, slider, number, date, time or colour. True only when it took."""
     if _held is None or _held[0] != n:
         return False
     el, kind = _held[1:]
+    pid = AXUIElementGetPid(el, None)[1]
+    if kind in ("date", "time", "datetime", "month", "week"):
+        return _set_when(el, value, pid)
+    if kind == "color":
+        return _set_color(el, value)
+    if kind == "number":
+        value = float(value)
+        text = str(int(value)) if value.is_integer() else repr(value)
+        if _settable(el, "AXValue"):
+            AXUIElementSetAttributeValue(el, "AXValue", text)
+            time.sleep(0.15)
+            if _num(_attr(el, "AXValue")) == value:
+                return True
+            if focus(n) and _type(el, text, pid, clear=True):
+                time.sleep(0.15)
+            return _num(_attr(el, "AXValue")) == value
     if kind == "switch":
         on = _attr(el, "AXValue") in (1, True, "1")
         return on == bool(value) or AXUIElementPerformAction(el, "AXPress") in PRESSED
     before = _attr(el, "AXValue")
-    AXUIElementSetAttributeValue(el, "AXValue", float(value))
-    time.sleep(0.1)
-    now = _attr(el, "AXValue")
+    lo, hi = _num(_attr(el, "AXMinValue")), _num(_attr(el, "AXMaxValue"))
+    near = 0.001 if kind == "number" or lo is None or hi is None else (hi - lo) * 0.005
+    now = before
+    for v in (float(value), str(int(value)) if float(value).is_integer() else str(value)) if kind == "slider" else ():
+        AXUIElementSetAttributeValue(el, "AXValue", v)             # Safari wants it as text
+        time.sleep(0.1)
+        now = _attr(el, "AXValue")
+        if _num(now) is not None and abs(_num(now) - value) <= near:
+            return True
     try:
-        lo, hi = float(_attr(el, "AXMinValue")), float(_attr(el, "AXMaxValue"))
-        if abs(float(now) - value) <= (hi - lo) * 0.02:
+        if abs(float(now) - value) <= near:
             return True
         # web sliders only move in steps: take one to see how big it is, then the rest
         way = "AXIncrement" if value > float(now) else "AXDecrement"
@@ -266,7 +579,7 @@ def set_value(n, value) -> bool:
 
 # ---------------------------------------------------------------- forms
 FIELDS = TEXT_INPUT_ROLES | {"AXPopUpButton", "AXCheckBox", "AXSwitch", "AXRadioButton", "AXSlider", "AXIncrementor",
-                             "AXDateTimeArea", "AXDateField"}
+                             "AXColorWell"} | DATES
 SUBMIT = re.compile(r"^(submit|send|save|continue|next|done|ok|sign up|sign in|log in|register|create( account)?|apply|"
                     r"enviar|guardar|gravar|continuar|seguinte|concluir|entrar|iniciar sessao|iniciar sessão|registar|"
                     r"criar( conta)?|aplicar)$", re.I)
@@ -277,11 +590,15 @@ NEAR = 320                             # pt: a field further down than this is a
 def next_field() -> dict:
     """Move on in a form: {moved: frame, name} to the next field, {last: True} on the last one
     ({pressed: name} when its button was pressed), or {} when this isn't a form."""
-    app = macos.NSWorkspace.sharedWorkspace().frontmostApplication()
-    el = _attr(macos.AXUIElementCreateApplication(app.processIdentifier()), "AXFocusedUIElement") if app else None
+    global _moved_to
+    pid = _front()
+    el = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedUIElement") if pid else None
+    el = _field_of(el) if el is not None else None           # the keyboard is in the day of a date
     role = _role(el) if el is not None else None
-    if role not in FIELDS or role == "AXSearchField" or _text(_attr(el, "AXSubrole")) == "AXSearchField":
+    if el is None or not _is_field(el, role):
         return {}
+    if (role == "AXSearchField" or _text(_attr(el, "AXSubrole")) == "AXSearchField") and el != _moved_to:
+        return {}                      # a search box, unless the form itself led here
     if macos.CHAT_BOX.search(_name(el)) and role == "AXTextArea":
         return {}
     # the smallest part of the page around this field that has other fields too, then one
@@ -311,10 +628,9 @@ def next_field() -> dict:
         if not g or not f or g[1] - f[1] - f[3] > NEAR or g[1] + g[3] < f[1]:
             break
         AXUIElementPerformAction(nxt, "AXScrollToVisible")
-        if AXUIElementSetAttributeValue(nxt, "AXFocused", True) == 0:
-            time.sleep(0.12)
-            if _attr(nxt, "AXFocused") is not False:
-                return dict(moved=_frame(nxt) or g, name=_name(nxt))
+        if _keyboard_to(nxt):
+            _moved_to = nxt
+            return dict(moved=_frame(nxt) or g, name=_name(nxt))
     if i == 0 and not any(_close(f, _frame(o)) for o in fields[1:]):
         return {}                      # a field on its own
     if role in ("AXTextField", "AXComboBox"):
@@ -324,6 +640,11 @@ def next_field() -> dict:
         if g and f and -4 <= g[1] - f[1] <= f[3] + NEAR and SUBMIT.match(_name(b) or "") and _attr(b, "AXEnabled") is not False:
             return dict(last=True, pressed=_name(b)) if AXUIElementPerformAction(b, "AXPress") in PRESSED else dict(last=True, stuck=True)
     return dict(last=True, stuck=True)
+
+
+def _is_field(el, role):
+    return role in FIELDS or (role == "AXList" and _listbox(el)) or (role == "AXButton" and
+                                                                      (_text(_attr(el, "AXSubrole")) == "AXSwitch" or _file(el)))
 
 
 def _close(a, b):
@@ -337,7 +658,7 @@ def _inside(box, max_nodes=1500, max_s=0.6):
         node = todo.pop()
         seen += 1
         role = _role(node)
-        if role in FIELDS:
+        if _is_field(node, role):
             f = _frame(node)
             if f and f[2] > 3 and f[3] > 3 and _attr(node, "AXEnabled") is not False:
                 fields.append(node)

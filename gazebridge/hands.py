@@ -305,8 +305,8 @@ class Hands:
                 r = self.wand.update(wx, wy, self._wand_pinch, now)
                 if r == "click":
                     ev.append(("wand_click", self.wand.p))
-                elif r == "pick":
-                    ev.append(("pick", self.wand.p))
+                elif r in ("pick", "helper"):
+                    ev.append((r, self.wand.p))
                 elif r in ("drag", "drop"):
                     ev.append(("drag", r == "drag"))
                 elif r in ("talk", "talk_end"):
@@ -383,7 +383,7 @@ class Wand:
         self.f = OneEuro(0.8, 0.004)
         self.src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
         self.last_click = None   # (time, point, count): for double and triple clicks
-        self.hold_at = None      # (pinched point, click it first), when it's on a control (set by the tracker)
+        self.hold_at = None      # (pinched point, click it first, a pinch opens a helper), when it's on a control (set by the tracker)
         self.choosing = False    # a list of options is up: a pinch picks from it, the mouse isn't pressed
         self.talking = False     # pinch held on a control: speaking to it
         self.refresh()
@@ -464,6 +464,9 @@ class Wand:
             if not pinched and self.choosing:
                 self.pending, self.p = None, anchor
                 return "pick"
+            if not pinched and self.hold_at and self.hold_at[0] == anchor and self.hold_at[2]:
+                self.pending, self.p = None, anchor
+                return "helper"                   # a calendar, number pad… instead of a click
             if not pinched:                       # released within HOLD_S: a click
                 anchor, self.clicks = self._click(anchor, now)
                 self.pending = None
