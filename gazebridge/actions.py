@@ -8,26 +8,21 @@ Hold the "command" key (Right Command): say what you want done with what you loo
 Plain commands ("click", "desce", "type hello") happen at once; anything vaguer is
 worked out by your AI. What it wants to click or type waits for your OK: tap the key.
 
-Pinch and hold the wand on a text field: what you say is written there.
+Pinch and hold the wand on a text field: what you say is written there. On a list, switch
+or slider, what you say sets it.
 """
 from __future__ import annotations
 
 import re
 import threading
 import time
-import unicodedata
 from pathlib import Path
 
-from . import ai, macos
+from . import ai, macos, spoken
+from .spoken import NEGATED, normalize
 from .voice import Recorder, Transcriber, silent, sound
 
 CANCEL_WORDS = {"cancel", "cancela", "cancelar", "esquece", "nevermind", "never mind", "deixa"}
-
-
-def normalize(t: str) -> str:
-    t = unicodedata.normalize("NFKD", t.lower())
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    return " ".join(re.sub(r"[^\w\s]", " ", t).split())
 
 
 # iPhone (through macOS iPhone Mirroring). Checked before the Mac commands.
@@ -69,7 +64,6 @@ QUICK = [
 ]
 YES = {"yes", "sim", "ok", "okay", "do it", "faz", "confirm", "confirma"}
 CONFIRM_S = 12
-NEGATED = re.compile(r"\b(don t|dont|do not|not|never|nao|não|nunca)\b")
 
 
 def quick_command(t: str) -> str | None:
@@ -79,9 +73,11 @@ def quick_command(t: str) -> str | None:
 
 
 class VoiceController:
-    def __init__(self, st, ax, args, log, take_crop, make_pin):
+    def __init__(self, st, ax, args, log, take_crop, make_pin, choose_option=None, close_choice=None):
         self.st, self.ax, self.args, self.log = st, ax, args, log
         self.take_crop, self.make_pin = take_crop, make_pin
+        self.choose_option, self.close_choice = choose_option, close_choice
+        self.control = None                 # the list, switch or slider the wand is holding
         self.rec = Recorder(args.mic)
         self.stt = Transcriber(args.whisper_model)
         self.busy = threading.Lock()        # from key down until the message is sent
@@ -202,6 +198,7 @@ class VoiceController:
                 self.hud("cancelled")
         finally:
             self.st.ui_queue.put(("lock", False))
+            self.st.ui_queue.put(("field", None))
             self.busy.release()
 
     def end(self, mode):
@@ -214,15 +211,19 @@ class VoiceController:
                 return
             sound("Pop")
             self.hud("transcribing")
-            text, lang = ("", None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio)
+            text, lang = ("", None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio, self._likely(mode))
             self.log(f"heard ({lang}): {len(text.split())} words")      # never the words themselves
             if not text or normalize(text) in CANCEL_WORDS:
                 self.hud("nothing")
+                if text and self.st.choice is not None:
+                    self.close_choice(self.st)
                 return
             if mode == "claude":
                 self._send(text, lang)
             elif mode == "dictate":
                 self._dictate(text)
+            elif mode == "choose":
+                self._choose(text)
             else:
                 self._run_command(text)
         except Exception as e:
@@ -230,6 +231,7 @@ class VoiceController:
             self.hud("error")
         finally:
             self.st.ui_queue.put(("lock", False))
+            self.st.ui_queue.put(("field", None))
             self.busy.release()
 
     # ------------------------------------------------------------- capture
@@ -385,6 +387,36 @@ class VoiceController:
         self._typed_in = app
         self.hud("typed", text=text)
 
+    def _likely(self, mode):
+        """The names on the list, so that short answers are heard right."""
+        ch = self.st.choice if mode in ("choose", "command") else None
+        return ", ".join(o["name"] for o in ch["options"][:40])[:400] if ch else None
+
+    def _choose(self, text):
+        """Set the held control, or pick from the list that's up. A menu does things, so there
+        only an exact name or a number counts."""
+        c = self.control
+        if c["kind"] in ("choice", "menu", "radio"):
+            end = time.time() + 1.5
+            while self.st.choice is None and time.time() < end:
+                time.sleep(0.05)
+            ch = self.st.choice
+            # web pages call a menu with "Delete" in it a list too: a real one has something ticked
+            exact = c["kind"] == "menu" or not (ch and any(o["on"] for o in ch["options"]))
+            i = spoken.option(text, [o["name"] for o in ch["options"]], exact) if ch else None
+            if i is not None:
+                return self.choose_option(self.st, ch, i)
+            sound("Basso")
+            return self.hud("no_option", text=text)
+        value = spoken.switch(text, c["on"]) if c["kind"] == "switch" else spoken.amount(text, c["value"], c["lo"], c["hi"])
+        if value is None:
+            sound("Basso")
+            return self.hud("not_understood", text=text)
+        ok = self.ax.call({"cmd": "set_value", "of": c["id"], "value": value}).get("result")
+        if not ok:
+            sound("Basso")
+        self.hud("done" if ok else "changed", text=text.strip(" .") if ok else "")
+
     def ready_for_return(self) -> bool:
         """Thumbs up right after dictating: wait until the words are in, and don't press
         Return if they didn't get there."""
@@ -430,6 +462,9 @@ class VoiceController:
         snap = self.snapshot
         snap["ready"].wait(3)
         x, y, level = snap["x"], snap["y"], snap["level"]
+        if self.st.choice is not None:      # a list is up: that's what it's about
+            self.control = self.st.choice["control"]
+            return self._choose(text)
         t = normalize(text)
         try:
             phone = self._phone_command(text, t)

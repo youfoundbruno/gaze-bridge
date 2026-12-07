@@ -92,7 +92,7 @@ class AXClient:
     def call(self, q: dict, timeout=4.0) -> dict:
         with self.lock:
             # A press may have worked even if no answer came: never press twice.
-            for attempt in ((1,) if q.get("cmd") in ("press", "use_element") else (1, 2)):
+            for attempt in ((1,) if q.get("cmd") in ONCE else (1, 2)):
                 if self.proc is None or self.proc.poll() is not None:
                     self.start()
                 self.n += 1
@@ -110,6 +110,7 @@ class AXClient:
             return {"error": "accessibility lookup failed"}
 
 
+ONCE = ("press", "use_element", "choose", "set_value", "next_field", "options")
 AX = AXClient()
 VOICE = None
 HANDS = None        # hands.Hands, for air writing and gestures
@@ -169,7 +170,9 @@ class State:
         self.cam_problem = None        # None | "cam_denied" | "cam_missing"
         self.phone = PhoneGlance()     # look down at the phone -> copy to (Universal) clipboard
         self.phone_on = args.phone_glance
-        self.dictating = False         # the wand started the current recording
+        self.dictating = False         # the mode of the recording the wand started
+        self.control = None            # (point, control) the wand pinched last
+        self.choice = None             # the options that are up: control, id, options
         self.phone_mirror = False      # glance at the phone -> open iPhone Mirroring instead
         self.air_write = True          # hold right ⇧ to write in the air
         self.air_touch = args.air_touch  # hand = finger on the mirrored iPhone
@@ -395,6 +398,8 @@ def open_camera(st):
 
 def let_go(st: State):
     """Release the mouse and stop dictating (camera thread)."""
+    if st.choice is not None:
+        threading.Thread(target=close_choice, args=(st,), daemon=True).start()
     if HANDS.wand.talking:
         st.work_queue.put(("gesture", ("talk", None)))
     HANDS.release()
@@ -812,21 +817,95 @@ def Wand_HOLD():
     return Wand.HOLD_S
 
 
+def middle(f):
+    return f[0] + f[2] / 2, f[1] + f[3] / 2
+
+
 def hud(st, kind, **kw):
     st.ui_queue.put(("hud", dict(kind=kind, **kw)))
 
 
-def find_text_field(p):
-    info = AX.element_at(*p, timeout=0.9)
-    if info.get("role") in macos.TEXT_INPUT_ROLES and info.get("subrole") != "AXSecureTextField":
-        HANDS.wand.text_at = p
+def find_control(st: State, p):
+    """What is being pinched? A text field, list, switch or slider listens while it's held."""
+    c = AX.call({"cmd": "control", "x": p[0], "y": p[1]}, 0.9)
+    if not c.get("kind"):
+        return
+    st.control = (p, c)
+    w = HANDS.wand
+    if VOICE is not None and w.pending is not None and w.pending[1] == p:
+        w.hold_at = (p, c["kind"] in ("text", "choice", "menu"))
+        st.ui_queue.put(("field", c))
+
+
+def show_options(st: State, c):
+    """Put the options of a list or menu up, big and numbered."""
+    got = AX.call({"cmd": "options", "of": c["id"]}, 3.0)
+    if got.get("options") and not (st.paused or st.stopped):
+        open_choice(st, c, got)
+
+
+def open_choice(st: State, c, got):
+    st.choice = ch = dict(control=c, t=time.time(), **got)
+    HANDS.wand.choosing = True
+    st.ui_queue.put(("choice", ch))
+
+    def watch():                             # chosen or closed with the mouse or keyboard, or forgotten
+        while st.choice is ch:
+            time.sleep(0.4)
+            busy = VOICE is not None and VOICE.busy.locked()
+            if st.choice is ch and not busy and (time.time() - ch["t"] > 25 or
+                                                 AX.call({"cmd": "still_open", "of": ch["id"]}).get("result") is False):
+                close_choice(st, ch)
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def close_choice(st: State, ch=None, chosen=False):
+    if st.choice is None or (ch is not None and st.choice is not ch):
+        return
+    ch, st.choice = st.choice, None
+    HANDS.wand.choosing = False
+    st.ui_queue.put(("choice", None))
+    if not chosen:
+        AX.call({"cmd": "close", "of": ch["id"]})
+
+
+def choose_option(st: State, ch, i):
+    if st.choice is not ch:
+        return
+    name = ch["options"][i]["name"]
+    got = AX.call({"cmd": "choose", "of": ch["id"], "i": i, "name": name})
+    if got.get("options"):                   # it leads to a further menu
+        return open_choice(st, ch["control"], got)
+    close_choice(st, ch, chosen=bool(got.get("done")))
+    st.ui_queue.put(("field", ch["control"]))            # answer where it was asked
+    if got.get("done"):
+        hud(st, "done", text=name)
+    else:
+        from .voice import sound
+        sound("Basso")
+        hud(st, "changed")
+    st.ui_queue.put(("field", None))
 
 
 def press_return(st: State):
+    """Thumbs up: on to the next field of a form; Return on its last one, and anywhere else."""
     if VOICE is not None and not VOICE.ready_for_return():
         return
-    if st.paused or st.stopped:
+    if st.paused or st.stopped or st.choice is not None:
         return
+    front = macos.frontmost_app()
+    if front not in st.composer_bundles and front not in ai.TERMINALS:
+        r = AX.call({"cmd": "next_field"}, 3.0)
+        if r.get("moved"):
+            st.ui_queue.put(("field", dict(kind="next", frame=r["moved"])))
+            hud(st, "next_field", text=r.get("name") or "")
+            return st.ui_queue.put(("field", None))
+        if r.get("pressed"):
+            return hud(st, "done", text=r["pressed"])
+        if r.get("stuck"):
+            return hud(st, "last_field")
+        if r.get("error") or macos.frontmost_app() != front:      # no telling where Return would go
+            return hud(st, "changed")
     macos.key(macos.KEY_RETURN)
     hud(st, "done", text="↩︎")
 
@@ -843,29 +922,49 @@ def do_gesture(st: State, ev):
     if kind == "drag":
         st.ui_queue.put(("drag", val))
         if val:
+            st.ui_queue.put(("field", None))
             from .voice import sound
             sound("Pop")                                   # held 1 s: now you're dragging
             st.ui_queue.put(("ripple", (*HANDS.wand.p, "#bf5af2")))
         return
     if kind == "wand_press":
         st.ui_queue.put(("press", val))
-        if VOICE is not None:                              # a text field? then holding = talking
-            threading.Thread(target=find_text_field, args=(val,), daemon=True).start()
+        if st.choice is None:
+            threading.Thread(target=find_control, args=(st, val), daemon=True).start()
+        return
+    if kind == "pick":
+        st.ui_queue.put(("press", None))
+        st.ui_queue.put(("pick", val))
         return
     if kind == "talk":
         st.ui_queue.put(("press", None))
         if VOICE is None:
             return
         if val:
-            st.dictating = VOICE.begin("dictate")
+            ch, held = st.choice, st.control
+            c = ch["control"] if ch else held[1] if held else None
+            if c is None:                                  # the list closed just now
+                return
+            mode = "dictate" if c["kind"] == "text" else "choose"
+            VOICE.control = c
+            if c["kind"] in ("choice", "menu", "radio") and st.choice is None:
+                threading.Thread(target=show_options, args=(st, c), daemon=True).start()
+            st.dictating = mode if VOICE.begin(mode) else False
+            if not st.dictating:
+                st.ui_queue.put(("field", None))
         elif st.dictating:                                 # never end a recording a key started
-            st.dictating = False
-            threading.Thread(target=VOICE.end if val is False else VOICE.cancel, args=("dictate",),
+            mode, st.dictating = st.dictating, False
+            threading.Thread(target=VOICE.end if val is False else VOICE.cancel, args=(mode,),
                              daemon=True).start()
         return
     if kind == "wand_click":
         st.ui_queue.put(("press", None))
         st.ui_queue.put(("ripple", (*val, "#30d158")))
+        st.ui_queue.put(("field", None))
+        if st.control and st.control[0] == val and st.control[1]["kind"] in ("choice", "menu") and st.choice is None \
+                and HANDS.wand.clicks == 1:
+            threading.Thread(target=show_options, args=(st, st.control[1]), daemon=True).start()
+        st.control = None
         return
     if kind == "enter":
         threading.Thread(target=press_return, args=(st,), daemon=True).start()
@@ -1163,6 +1262,9 @@ class UI:
         "not_understood": ("questionmark.circle.fill", "#ff9f0a", "not_understood", None, None, 2.6),
         "cal_done": ("checkmark.seal.fill", "#30d158", "cal_done", None, None, 3.0),
         "cal_failed": ("exclamationmark.triangle.fill", "#ff9f0a", "cal_failed", "cal_failed_sub", None, 4.0),
+        "next_field": ("arrow.turn.down.right", "#30d158", "next_field", None, None, 1.8),
+        "last_field": ("checkmark.rectangle", "#ff9f0a", "last_field", "last_field_sub", None, 3.5),
+        "no_option": ("list.number", "#ff9f0a", "no_option", "no_option_sub", None, 3.5),
         "reading": ("pencil.and.scribble", "#0a84ff", "reading", None, "spinner", None),
         "typed": ("character.cursor.ibeam", "#30d158", "typed", None, None, 2.4),
         "ink_empty": ("hand.pinch.fill", "#8e8e93", "ink_empty", "ink_empty_sub", None, 2.6),
@@ -1246,6 +1348,9 @@ class UI:
                 log("glow overlay failed, using the ring instead:", repr(e))
                 self.overlay_on = True
         self.pill = N.Pill(self.main_h, "top")
+        self.field = None             # the control that is held or was just reached
+        self.outline = N.FieldOutline(self.main_h)
+        self.choices = N.ChoicePanel(self.main_h, lambda p: st.ui_queue.put(("pick", p)))
         self.guide = N.Pill(self.main_h, "top2")    # just under the status pill, near the camera
         self.guide_disp = None
         self.guide_key = None
@@ -1713,13 +1818,22 @@ class UI:
     def _t(self, key):
         return self.N.T(key).replace("{ai}", self.st.ai.name if self.st.ai else "AI")
 
+    def _near(self):
+        """(display, frame) of the control you're talking to, so the pill shows beside it."""
+        f = self.choices.frame if self.choices.visible else self.field and self.field["frame"]
+        d = f and macos.display_at(*middle(f), self.st.displays)
+        return (d, f) if d else None
+
     def show_hud(self, ev):
         kind = ev.get("kind")
         d = self.N.active_display(self.st)
         if kind == "listening":
             self.listening = True
-            sub = self._t({"claude": "listening_ai", "dictate": "listening_field"}.get(ev.get("mode"), "listening_cmd"))
-            self.pill.show(d, "waveform", "#ff375f", self.N.T("listening"), sub, "meter")
+            key = {"claude": "listening_ai", "dictate": "listening_field"}.get(ev.get("mode"), "listening_cmd")
+            if ev.get("mode") == "choose" and VOICE.control:
+                key = {"switch": "listening_switch", "slider": "listening_slider"}.get(VOICE.control["kind"], "listening_list")
+            self.pill.show(d, "waveform", "#ff375f", self.N.T("listening"), self._t(key), "meter", near=self._near())
+            self.outline.paint("#ff375f")
             return
         self.listening = False
         spec = self.HUD.get(kind)
@@ -1735,9 +1849,10 @@ class UI:
             subtitle = text[:80]
         elif text and kind in ("sent", "pasted", "not_understood", "typed"):
             subtitle = "“" + (text if len(text) < 60 else text[:57] + "…") + "”"
-        elif text and kind in ("done", "phone"):
+        elif text and kind in ("done", "phone", "next_field"):
             subtitle = text
-        self.pill.show(d, icon, tint, title, subtitle, acc, secs)
+        self.pill.show(d, icon, tint, title, subtitle, acc, secs, near=self._near())
+        self.outline.paint(tint)
 
     def show_guide(self, key):
         if key == self.guide_key:
@@ -1823,6 +1938,26 @@ class UI:
                     self.show_hud(arg)
                 elif kind == "guide":
                     self.show_guide(arg)
+                elif kind == "field":
+                    self.field = arg
+                    if arg:
+                        self.outline.show(arg["frame"], "#bf5af2")
+                    else:
+                        self.outline.hide()
+                elif kind == "choice":
+                    if arg:
+                        self.choices.show(arg, macos.display_at(*middle(arg["control"]["frame"]), st.displays)
+                                          or self.N.active_display(st))
+                        if self.listening:             # it was beside the control: move it out of the way
+                            self.pill.move(self._near())
+                    else:
+                        self.choices.hide()
+                elif kind == "pick":
+                    i = self.choices.hit(*arg)
+                    ch = st.choice
+                    if ch is not None and i != "more":
+                        threading.Thread(target=close_choice if i is None else choose_option,
+                                         args=(st, ch) if i is None else (st, ch, i), daemon=True).start()
                 elif kind == "menu":
                     self._do_cmd(arg)
                 elif kind == "onboard":
@@ -1892,6 +2027,9 @@ class UI:
             self.ink.update(*HANDS.snapshot())
         if self.listening and VOICE is not None:
             self.pill.set_level(VOICE.rec.level)
+            self.outline.set_level(VOICE.rec.level)
+        if self.choices.visible:
+            self.choices.point(macos.mouse_location())
         st.args.preview = self.camera.shown
         if self.camera.shown and st.preview_png and st.preview_png is not self._last_png:
             self._last_png = st.preview_png
@@ -2382,7 +2520,7 @@ def main():
         if args.voice and VOICE is None and permissions.allowed("microphone"):
             from . import actions
             args.home = str(HOME)
-            VOICE = actions.VoiceController(st, AX, args, log, take_crop, make_pin)
+            VOICE = actions.VoiceController(st, AX, args, log, take_crop, make_pin, choose_option, close_choice)
             VOICE.rec.mic = st.mic or args.mic
             log("microphone:", (devices.pick_microphone(VOICE.rec.mic) or {}).get("name"))
             threading.Thread(target=VOICE.warm_up, daemon=True).start()

@@ -4,7 +4,7 @@ AXClient in tracker.py)."""
 import json
 import sys
 
-from . import macos
+from . import controls, macos
 
 
 def main():
@@ -29,6 +29,22 @@ def main():
                 info = macos.window_elements(float(q["x"]), float(q["y"]))
             elif cmd == "use_element":
                 info = {"result": macos.use_element(q["batch"], int(q["n"]), q["how"])}
+            elif cmd == "control":
+                info = controls.at(float(q["x"]), float(q["y"]))
+                if info.get("pid") == own_pid:
+                    info = {}
+            elif cmd == "options":
+                info = controls.options(q["of"])
+            elif cmd == "still_open":
+                info = {"result": controls.still_open(q["of"])}
+            elif cmd == "choose":
+                info = controls.choose(q["of"], int(q["i"]), q["name"])
+            elif cmd == "close":
+                info = {"result": controls.close(q["of"])}
+            elif cmd == "set_value":
+                info = {"result": controls.set_value(q["of"], q["value"])}
+            elif cmd == "next_field":
+                info = controls.next_field()
             else:
                 info = {"error": f"unknown cmd {cmd}"}
         except Exception as e:

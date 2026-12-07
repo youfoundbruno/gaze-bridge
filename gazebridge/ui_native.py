@@ -150,6 +150,10 @@ S = {
         slow="Tracking is slow", slow_sub="Close a heavy app, or add some light",
         moving="You're moving", moving_sub="Stand or sit still for a moment to be precise",
         cal_soon="Calibration starts in a moment.   Esc cancels.",
+        listening_list="Say the name or its number", listening_switch="Say on or off",
+        listening_slider="Say a number, more or less", more_options="More…",
+        no_option="That's not on the list", no_option_sub="Say a name or number, or pinch one",
+        next_field="Next field", last_field="That was the last field", last_field_sub="Pinch the button to send the form",
         offer_far="New position?", offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration",
         m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
         m_turn_off="Turn Off Camera", m_turn_on="Turn On Camera", m_off="Camera off — nothing is running",
@@ -199,10 +203,10 @@ S = {
         hint_away_face="Keep your hand away from your face",
         g_point="☝️  Point — wand: the pointer follows your hand",
         g_drag="🤏  Wand + quick pinch — click (twice = double click)  ·  hold 1 s — drag",
-        g_talk="🎙  Wand + pinch and hold a text field — speak, let go: it's written",
+        g_talk="🎙  Wand + pinch and hold a field, list or slider — speak, let go",
         g_tap="🤏  Quick pinch — click what your eyes selected",
         g_palm="✋  Open palm, hold 1 s — pause / resume",
-        g_thumb="👍  Thumbs up — Return",
+        g_thumb="👍  Thumbs up — next field, or Return",
         g_vee="✌️  Two fingers up or down — scroll (also leaves the wand)",
         g_swipe="✋  Fast sideways swipe — next / previous desktop",
         g_drop="📲  Drag onto “Send to iPhone” — AirDrop",
@@ -265,6 +269,10 @@ S = {
         slow="O seguimento está lento", slow_sub="Feche uma app pesada ou dê mais luz",
         moving="Está em movimento", moving_sub="Pare um momento para ser preciso",
         cal_soon="A calibração começa já a seguir.   Esc cancela.",
+        listening_list="Diga o nome ou o número", listening_switch="Diga ligar ou desligar",
+        listening_slider="Diga um número, mais ou menos", more_options="Mais…",
+        no_option="Isso não está na lista", no_option_sub="Diga um nome ou número, ou aponte e junte os dedos",
+        next_field="Campo seguinte", last_field="Era o último campo", last_field_sub="Use o botão para enviar o formulário",
         offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
         m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — nada a correr",
@@ -314,10 +322,10 @@ S = {
         hint_away_face="Afaste a mão da cara",
         g_point="☝️  Apontar — varinha: o ponteiro segue a mão",
         g_drag="🤏  Varinha + pinça rápida — clique (duas = duplo clique)  ·  1 s — arrastar",
-        g_talk="🎙  Varinha + pinça mantida num campo de texto — fale, solte: fica escrito",
+        g_talk="🎙  Varinha + pinça mantida num campo, lista ou cursor — fale, solte",
         g_tap="🤏  Pinça rápida — clicar no que os olhos selecionaram",
         g_palm="✋  Palma aberta 1 s — pausar / retomar",
-        g_thumb="👍  Polegar para cima — Enter",
+        g_thumb="👍  Polegar para cima — campo seguinte, ou Enter",
         g_vee="✌️  Dois dedos para cima ou baixo — deslocar (também sai da varinha)",
         g_swipe="✋  Varrer rápido para o lado — secretária seguinte / anterior",
         g_drop="📲  Arrastar para “Enviar para o iPhone” — AirDrop",
@@ -424,6 +432,7 @@ class Pill:
         share(p)
         p.setHidesOnDeactivate_(False)
         p.setFloatingPanel_(True)
+        p.setLevel_(LEVEL_HUD)             # "floating" lowered it: an open menu would cover the pill
         p.setAlphaValue_(0.0)
         self.panel = p
 
@@ -461,8 +470,22 @@ class Pill:
         self.visible = False
         self.phase = 0.0
 
-    def show(self, d, icon, tint, title, subtitle="", accessory=None, hide_after=None):
-        """accessory: None | 'meter' | 'spinner'"""
+    def move(self, near):
+        if near and self.visible:
+            size = self.panel.frame().size
+            NSAnimationContext.beginGrouping()             # replaces the one still sliding it in
+            NSAnimationContext.currentContext().setDuration_(0.15)
+            self.panel.animator().setFrame_display_(cocoa_rect(self.main_h, *self._beside(*near, size.width), size.width, size.height), True)
+            NSAnimationContext.endGrouping()
+
+    def _beside(self, d, f, w):
+        """Just under a control, above it if there's no room, else along the bottom of the screen."""
+        x = min(max(f[0] + f[2] / 2 - w / 2, d["x"] + 12), d["x"] + d["w"] - w - 12)
+        under, above = f[1] + f[3] + 12, f[1] - self.H - 12
+        return x, under if under + self.H < d["y"] + d["h"] - 8 else above if above > d["y"] + 30 else d["y"] + d["h"] - self.H - 24
+
+    def show(self, d, icon, tint, title, subtitle="", accessory=None, hide_after=None, near=None):
+        """accessory: None | 'meter' | 'spinner'. near: (display, frame) to show it beside"""
         self.icon.setImage_(symbol(icon, 24, NSFontWeightSemibold, [color(tint)]))
         self.title.setStringValue_(title)
         self.sub.setStringValue_(subtitle or "")
@@ -494,6 +517,8 @@ class Pill:
 
         x = d["x"] + d["w"] / 2 - w / 2
         y = d["y"] + {"top": 42, "top2": 42 + self.H + 10}.get(self.anchor, d["h"] - h - 96)
+        if near:
+            x, y = self._beside(*near, w)
         target = cocoa_rect(self.main_h, x, y, w, h)
         if not self.visible:
             start = ((target[0][0], target[0][1] + (8 if self.anchor.startswith("top") else -8)), target[1])
@@ -538,6 +563,201 @@ class Pill:
         if self.hide_at and time.time() > self.hide_at:
             self.hide_at = None
             self.hide()
+
+
+# ============================================================== controls you hold
+def overlay_panel(frame, level=LEVEL_HUD, click_through=True):
+    p = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        frame, BORDERLESS | PANEL_NONACTIVATING, NSBackingStoreBuffered, False)
+    p.setOpaque_(False)
+    p.setBackgroundColor_(NSColor.clearColor())
+    p.setIgnoresMouseEvents_(click_through)
+    p.setCollectionBehavior_(1 | 16 | 256)
+    share(p)
+    p.setHidesOnDeactivate_(False)
+    p.setFloatingPanel_(True)
+    p.setLevel_(level)                     # last: "floating" lowers it, and menus would cover it
+    p.setHasShadow_(False)
+    return p
+
+
+class FieldOutline:
+    """A coloured outline around the control you're holding: purple when it's reached, red and
+    moving with your voice while it listens, then the colour of the answer."""
+    PAD = 14
+
+    def __init__(self, main_h):
+        self.main_h, self.visible, self.panel = main_h, False, overlay_panel(NSMakeRect(0, 0, 100, 40))
+        v = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 100, 40))
+        v.setWantsLayer_(True)
+        self.ring = Q.CALayer.layer()
+        self.ring.setCornerRadius_(9)
+        self.ring.setShadowOffset_((0, 0))
+        self.ring.setShadowRadius_(6)
+        self.ring.setShadowOpacity_(0.9)
+        v.layer().addSublayer_(self.ring)
+        self.panel.setContentView_(v)
+
+    def show(self, f, tint):
+        w, h, p = f[2] + 2 * self.PAD, f[3] + 2 * self.PAD, self.PAD - 4
+        NSObject.cancelPreviousPerformRequestsWithTarget_(self.panel)
+        self.panel.setFrame_display_(cocoa_rect(self.main_h, f[0] - self.PAD, f[1] - self.PAD, w, h), True)
+        Q.CATransaction.begin()
+        Q.CATransaction.setDisableActions_(True)
+        self.ring.setFrame_(((p, p), (w - 2 * p, h - 2 * p)))
+        self.ring.setBorderWidth_(2.5)
+        Q.CATransaction.commit()
+        self.visible = True
+        self.paint(tint)
+        self.panel.setAlphaValue_(1.0)
+        self.panel.orderFrontRegardless()
+
+    def paint(self, tint):
+        if self.visible:
+            self.ring.setBorderColor_(color(tint, 0.95).CGColor())
+            self.ring.setShadowColor_(color(tint).CGColor())
+
+    def set_level(self, level):
+        if self.visible:
+            Q.CATransaction.begin()
+            Q.CATransaction.setAnimationDuration_(0.08)
+            v = min(1.0, (level or 0) * 18)
+            self.ring.setBorderWidth_(2.5 + 2.5 * v)
+            self.ring.setShadowRadius_(5 + 8 * v)
+            Q.CATransaction.commit()
+
+    def hide(self):
+        if self.visible:
+            self.visible = False
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(0.7)      # long enough to see the answer's colour
+            self.panel.animator().setAlphaValue_(0.0)
+            NSAnimationContext.endGrouping()
+            self.panel.performSelector_withObject_afterDelay_("orderOut:", None, 0.75)
+
+
+class ClickView(NSView):
+    on_click = None
+
+    def acceptsFirstMouse_(self, event):
+        return True
+
+    def mouseDown_(self, event):
+        from . import macos
+        if self.on_click:
+            self.on_click(macos.mouse_location())
+
+
+class ChoicePanel:
+    """The options of a list or menu as big numbered rows, over the small real ones. Pinch
+    one, or hold and say its name or number."""
+    ROW, MIN_W, MAX_W, COLS = 46, 260, 420, 3
+
+    def __init__(self, main_h, on_click):
+        self.main_h, self.visible, self.frame, self.cells, self.at = main_h, False, None, [], None
+        self.page = 0
+        self.panel = overlay_panel(NSMakeRect(0, 0, 300, 100), click_through=False)
+        self.panel.setHasShadow_(True)
+        self.on_click = on_click
+
+    def show(self, ch, d, page=0):
+        self.ch, self.d, self.page = ch, d, page
+        opts, f = ch["options"], ch.get("box") or ch["control"]["frame"]      # right over the real menu
+        rows = max(3, int((d["h"] - 190) // self.ROW))             # room for the menu bar and the voice pill
+        names = [label(o["name"], 16, NSFontWeightMedium) for o in opts]
+        for t in names:
+            t.sizeToFit()
+        col = int(min(self.MAX_W, max(self.MIN_W, f[2] + 8, max(t.frame().size.width for t in names) + 110)))
+        cols = max(1, min(self.COLS, int((d["w"] - 40) // col)))
+        fit = rows * cols
+        paged = len(opts) > fit
+        per = fit - 1 if paged else fit
+        self.pages = -(-len(opts) // per)
+        here = list(range(page * per, min(len(opts), (page + 1) * per)))
+        cells = here + (["more"] if paged else [])
+        tall = min(rows, len(cells))
+        wide = -(-len(cells) // tall)
+        w, h = col * wide + 12, tall * self.ROW + 12
+        x = min(max(f[0] + f[2] / 2 - w / 2, d["x"] + 12), d["x"] + d["w"] - w - 12)
+        y = min(max(f[1] - 6, d["y"] + 34), d["y"] + d["h"] - h - 90)
+        glass, _ = glass_view(NSMakeRect(0, 0, w, h), 18)
+        host = ClickView.alloc().initWithFrame_(NSMakeRect(0, 0, w, h))
+        host.on_click = self.on_click
+        host.setWantsLayer_(True)
+        host.layer().setCornerRadius_(18)
+        host.layer().setBackgroundColor_(NSColor.windowBackgroundColor().colorWithAlphaComponent_(0.94).CGColor())
+        self.light = Q.CALayer.layer()
+        self.light.setCornerRadius_(12)
+        self.light.setBackgroundColor_(color("#0a84ff", 0.28).CGColor())
+        self.light.setHidden_(True)
+        host.layer().addSublayer_(self.light)
+        self.cells = []
+        for k, i in enumerate(cells):
+            cx, cy = 6 + (k // tall) * col, h - 6 - (k % tall + 1) * self.ROW
+            self.cells.append((i, (cx, cy)))
+            o = opts[i] if i != "more" else dict(name=T("more_options"), on=False, more=True)
+            mid = cy + self.ROW / 2
+            n = label("" if i == "more" else str(i + 1), 15, NSFontWeightSemibold, color("#0a84ff"))
+            n.setAlignment_(2)                                     # right, against the name
+            n.setFrame_(NSMakeRect(cx + 8, mid - 10, 36, 20))
+            t = names[i] if i != "more" else label(o["name"], 16, NSFontWeightMedium)
+            t.setFrame_(NSMakeRect(cx + 52, mid - 11, col - 92, 22))
+            host.addSubview_(n)
+            host.addSubview_(t)
+            mark = "checkmark" if o["on"] else "chevron.right" if o["more"] else None
+            if mark:
+                iv = NSImageView.alloc().initWithFrame_(NSMakeRect(cx + col - 36, mid - 10, 20, 20))
+                iv.setImage_(symbol(mark, 14, NSFontWeightSemibold, [color("#0a84ff")]))
+                host.addSubview_(iv)
+            if k % tall:                                           # a hairline between rows
+                hair = Q.CALayer.layer()
+                hair.setFrame_(((cx + 52, cy + self.ROW), (col - 64, 0.5)))
+                hair.setBackgroundColor_(NSColor.separatorColor().CGColor())
+                host.layer().addSublayer_(hair)
+        if NSGlassEffectView is not None:
+            glass.setContentView_(host)
+        else:
+            glass.addSubview_(host)
+        self.panel.setContentView_(glass)
+        self.col, self.frame, self.at = col, (x, y, w, h), None
+        self.panel.setFrame_display_(cocoa_rect(self.main_h, x, y, w, h), True)
+        self.panel.orderFrontRegardless()
+        self.panel.invalidateShadow()
+        self.visible = True
+
+    def _cell(self, px, py):
+        x, y, w, h = self.frame
+        u, v = px - x, h - (py - y)
+        return next((c for c in self.cells if c[1][0] <= u < c[1][0] + self.col and c[1][1] <= v < c[1][1] + self.ROW), None)
+
+    def point(self, p):
+        """Light up the row under the pointer."""
+        c = self._cell(*p)
+        if c == self.at:
+            return
+        self.at = c
+        Q.CATransaction.begin()
+        Q.CATransaction.setDisableActions_(True)
+        self.light.setHidden_(c is None)
+        if c:
+            self.light.setFrame_(((c[1][0] + 2, c[1][1] + 2), (self.col - 4, self.ROW - 4)))
+        Q.CATransaction.commit()
+
+    def hit(self, px, py):
+        """The option at a point, None outside; "more" turns the page."""
+        if not self.visible:
+            return None
+        c = self._cell(px, py)
+        if c is None:
+            x, y, w, h = self.frame
+            return "more" if x <= px <= x + w and y <= py <= y + h else None      # the rim: nothing happens
+        if c[0] == "more":
+            self.show(self.ch, self.d, (self.page + 1) % self.pages)
+        return c[0]
+
+    def hide(self):
+        self.visible = False
+        self.panel.orderOut_(None)
 
 
 # ============================================================== calibration screen

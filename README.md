@@ -251,11 +251,17 @@ All of these use the same webcam and stay on your Mac.
 - **Hand Control** (menu → Hand Control, or `--gestures`):
   - **point** with your index finger to turn on the **wand**: the real pointer follows your hand across every screen;
   - with the wand on, a quick **pinch** (under 1 s) clicks, and two or three quick pinches are a **double or triple click** on the same spot. **Pinch and hold** 1 s, then move and release, to drag. You can drag files and windows between screens, or onto iPhone Mirroring;
-  - **pinch and hold still on a text field** to talk: what you say is written there when you let go. Move your hand while holding to drag (select text) instead. Password fields are left alone;
+  - **pinch and hold still on a control** to talk to it. It gets a coloured outline, and the listening pill shows right beside it. Let go when you're done. Works in apps and web pages:
+    - a **text field** writes what you say. Password fields are left alone;
+    - a **list, menu, radio buttons or tabs** show their options big and numbered: say the name or the number. Where nothing is ticked yet, or in a menu that does things, only an exact name or a number counts;
+    - a **switch or checkbox**: "on" or "off";
+    - a **slider**: "40 percent", "half", "a bit more";
+    - move your hand while holding to drag instead;
+  - **pinch a list or menu** (no hold) for the same big numbered options, and pinch the one you want. Pinch outside to close it;
   - a quick **pinch** without the wand clicks the element your eyes selected;
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - an **open palm** held for a second pauses or resumes;
-  - a **thumbs up** 👍 presses Return in the app in front, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
+  - a **thumbs up** 👍 goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
   - an **open hand swiped** quickly sideways switches desktop (Space).
 - **iPhone Mirroring** (needs Hand Control for touch; not available in the EU):
   - while it's in front, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe;
@@ -391,6 +397,8 @@ The camera turns off while the screen is locked or asleep.
 |---|---|
 | `gazebridge/tracker.py` | camera loop, gaze model, UI, HTTP API, hotkeys |
 | `gazebridge/hands.py` | hand tracking, gestures, wand, air writing, phone glance |
+| `gazebridge/controls.py`, `spoken.py` | lists, switches, sliders and forms; matching what you said to them |
+| `gazebridge/conditions.py` | can the camera see you well: light, glare, distance |
 | `gazebridge/ui_native.py` | menu bar, pills, panels, onboarding (AppKit via PyObjC) |
 | `gazebridge/glow.py` | the gaze glow and highlights (Core Animation) |
 | `gazebridge/voice.py`, `actions.py` | push-to-talk, Whisper, commands |

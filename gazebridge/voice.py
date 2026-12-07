@@ -108,7 +108,8 @@ class Transcriber:
     def warm_up(self):
         self.transcribe(np.zeros(RATE // 2, np.float32))
 
-    def transcribe(self, audio: np.ndarray) -> tuple[str, str | None]:
+    def transcribe(self, audio: np.ndarray, hint: str | None = None) -> tuple[str, str | None]:
+        """hint: words that are likely, such as the options of a list."""
         import mlx_whisper
         if len(audio) < RATE * 0.3:
             return "", None
@@ -118,7 +119,7 @@ class Transcriber:
             lang = self._detect(audio)
             r = mlx_whisper.transcribe(audio, path_or_hf_repo=self.model, language=lang,
                                        condition_on_previous_text=False, temperature=(0.0, 0.2, 0.4),
-                                       hallucination_silence_threshold=1.0)
+                                       hallucination_silence_threshold=1.0, initial_prompt=hint)
             mx.clear_cache()
         text = " ".join(seg["text"].strip() for seg in r.get("segments", [])).strip() or r.get("text", "").strip()
         return text, r.get("language", lang)
