@@ -1455,7 +1455,7 @@ class Onboarding:
             "check": ("checkmark.circle.fill", ("#ffffff", "#30d158")),
             "warn": ("exclamationmark.circle.fill", ("#ffffff", "#ff9f0a")),
             "person": ("figure.seated.side.right", ("#0a84ff",)),
-            "phone": ("iphone.gen3", ("#0a84ff",)),
+            "phone": ("iphone.gen3", ("#0a84ff", "#cfe5ff")),
             "hand": ("hand.draw.fill", ("#0a84ff",)),
             "chat": ("bubble.left.and.text.bubble.right.fill", ("#0a84ff",)),
             "pinch": ("hand.pinch.fill", ("#30d158",)),

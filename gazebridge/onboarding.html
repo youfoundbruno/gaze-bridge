@@ -24,8 +24,10 @@
   h1 { font: 700 30px/1.15 -apple-system, "SF Pro Display"; letter-spacing: -.02em; margin: 10px 0 6px; }
   h2 { font: 700 24px/1.2 -apple-system, "SF Pro Display"; letter-spacing: -.015em; margin: 4px 0 6px; }
   p.lead { font-size: 14.5px; color: var(--sub); max-width: 520px; margin: 0 auto 22px; }
-  .hero { width: 96px; height: 96px; filter: drop-shadow(0 10px 24px rgba(10,132,255,.35)); }
-  .icon { width: 44px; height: 44px; filter: drop-shadow(0 4px 10px rgba(0,0,0,.18)); }
+  /* a painted glow, not a filter: WebKit cuts filter shadows off in a square while pages slide */
+  .hero { width: 96px; height: 96px; box-sizing: content-box; padding: 40px; margin: -40px;
+    background: radial-gradient(circle 84px at 50% calc(50% + 4px), rgba(10,132,255,.34) 40%, rgba(10,132,255,.13) 66%, rgba(10,132,255,.04) 86%, transparent); }
+  .icon { width: 44px; height: 44px; }
 
   /* soft "pillow" cards */
   .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; width: 100%; }
