@@ -105,11 +105,14 @@ class Transcriber:
         import mlx_whisper
         if len(audio) < RATE * 0.3:
             return "", None
+        import mlx.core as mx
         with self.lock:
+            mx.set_cache_limit(256 << 20)     # MLX otherwise keeps every freed GPU buffer
             lang = self._detect(audio)
             r = mlx_whisper.transcribe(audio, path_or_hf_repo=self.model, language=lang,
                                        condition_on_previous_text=False, temperature=(0.0, 0.2, 0.4),
                                        hallucination_silence_threshold=1.0)
+            mx.clear_cache()
         text = " ".join(seg["text"].strip() for seg in r.get("segments", [])).strip() or r.get("text", "").strip()
         return text, r.get("language", lang)
 
@@ -120,10 +123,10 @@ class Transcriber:
         try:
             from mlx_whisper.audio import N_FRAMES, log_mel_spectrogram, pad_or_trim
             from mlx_whisper.decoding import detect_language
-            from mlx_whisper.load_models import load_model
+            from mlx_whisper.transcribe import ModelHolder
             import mlx.core as mx
-            if not hasattr(self, "_m"):
-                self._m = load_model(self.model)
+            if not hasattr(self, "_m"):            # the same copy transcribe() uses, not a second one
+                self._m = ModelHolder.get_model(self.model, mx.float16)
             mel = log_mel_spectrogram(audio, n_mels=self._m.dims.n_mels, padding=0)
             mel = pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)
             _, probs = detect_language(self._m, mel)

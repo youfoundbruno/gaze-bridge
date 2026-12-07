@@ -637,8 +637,10 @@ def worker_loop(st: State):
                 if st.cursor_mode == "fixation":
                     snap_cursor(st, fix)
                 if st.args.verbose and st.relevant(fix):
-                    log("look:", fix.info.get("app"), "|", fix.info.get("role"), "|",
-                        (fix.info.get("title") or fix.info.get("value") or fix.info.get("nearby_text") or "")[:60])
+                    seen = (fix.info.get("app"), fix.info.get("role"))
+                    if seen != getattr(st, "_last_look", None):   # no screen text in the log, no repeats
+                        st._last_look = seen
+                        log("look:", *seen)
             elif kind == "crop":
                 fix.crop = take_crop(st, fix.x, fix.y, fix.info, f"fix-{fix.id}", fix.level)
             elif kind == "gesture":
@@ -1684,7 +1686,8 @@ class UI:
             if state != getattr(self, "_icon_state", None):
                 self._icon_state = state
                 self.menu.set_icon(state)
-        self.root.after(16, self.tick)
+        # with the camera off nothing moves on screen: a slow beat keeps the menu and queue alive
+        self.root.after(250 if st.stopped and not self.listening else 16, self.tick)
 
     OFFER_AFTER, OFFER_S, OFFER_EVERY, LOOK_S = 30.0, 9.0, 1800.0, 1.5
 
