@@ -48,8 +48,10 @@ def displays() -> list[dict]:
     out = []
     for i in ids[:n]:
         b = Quartz.CGDisplayBounds(i)
+        mm = Quartz.CGDisplayScreenSize(i).width          # 0 or nonsense on some TVs and virtual displays
+        ppcm = b.size.width / (mm / 10) if mm > 0 else 40.0
         out.append(dict(id=int(i), main=i == main, x=b.origin.x, y=b.origin.y,
-                        w=b.size.width, h=b.size.height))
+                        w=b.size.width, h=b.size.height, pt_per_cm=min(max(ppcm, 15.0), 70.0)))
     out.sort(key=lambda d: (not d["main"], d["x"]))
     return out
 
@@ -251,7 +253,11 @@ def frontmost_app() -> str | None:
 # ---------------------------------------------------------------- screenshots
 def capture_region(x, y, w, h, path: str, mark: tuple[float, float] | None = None,
                    max_width: int = 1200) -> str | None:
-    """Screenshot a region (global points) to PNG, optionally drawing a ring at `mark`."""
+    """Screenshot a region (global points) to PNG, optionally drawing a ring at `mark`.
+    None without Screen Recording: trying anyway would make macOS ask, over and over."""
+    from . import permissions
+    if not permissions.allowed("screen"):
+        return None
     x, y, w, h = int(x), int(y), max(int(w), 1), max(int(h), 1)
     tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False).name
     r = subprocess.run(["screencapture", "-x", "-t", "jpg", "-R", f"{x},{y},{w},{h}", tmp],

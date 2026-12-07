@@ -30,28 +30,6 @@ def pick_microphone(prefer: str | None = None):
     return None, "default"
 
 
-def ensure_mic_permission(log) -> bool:
-    """Ask macOS for microphone access from the main thread."""
-    import AVFoundation
-    from Foundation import NSDate, NSRunLoop
-    AV = AVFoundation.AVCaptureDevice
-    status = AV.authorizationStatusForMediaType_(AVFoundation.AVMediaTypeAudio)
-    if status == 3:
-        return True
-    if status in (1, 2):
-        log("microphone access is denied — enable it in System Settings → Privacy & Security → "
-            "Microphone for the app you launched this from")
-        return False
-    done = {}
-    def answered(ok):            # PyObjC needs a None return for void blocks
-        done["ok"] = ok
-    AV.requestAccessForMediaType_completionHandler_(AVFoundation.AVMediaTypeAudio, answered)
-    log("asking macOS for microphone access — click Allow")
-    while "ok" not in done:
-        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.1))
-    return bool(done["ok"])
-
-
 def sound(name: str):
     subprocess.Popen(["afplay", f"/System/Library/Sounds/{name}.aiff"],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -178,6 +156,7 @@ class Hotkeys:
         self.down = None        # (keycode, t_down)
         self.active = None      # mode while recording
         self.timer = None
+        self.tap = None         # set once it listens
 
     def start(self) -> bool:
         import Quartz
@@ -198,6 +177,8 @@ class Hotkeys:
             Quartz.CFRunLoopRun()
 
         threading.Thread(target=run, daemon=True).start()
+        self.log("hotkeys: " + ", ".join(
+            f"hold {k.replace('_', ' ')} = {self.codes[c]}" for k, c in self.KEYCODES.items() if c in self.codes))
         return True
 
     def _cb(self, proxy, etype, event, refcon):

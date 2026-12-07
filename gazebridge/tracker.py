@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
-from . import ai, macos
+from . import ai, macos, permissions
 from .confidence import Confidence
 from .hands import PhoneGlance
 from .model import FixationDetector, HeadPointer, HeadRefine, MultiScreenModel, OneEuro, features
@@ -221,6 +221,7 @@ class State:
             D = list(self.calib_D) + list(self.click_D)
             w = [1.0] * len(self.calib_X) + [3.0] * len(self.click_X)
             # Full feature search only on a fresh calibration; click refits reuse it.
+            self.model.pt_per_cm = {d["id"]: d["pt_per_cm"] for d in self.displays}
             self.model.fit(X, Y, G, D, w, choose=not self.click_X)
             try:
                 self.phone.fit(self.calib_X, self.calib_Y)
@@ -359,7 +360,8 @@ def camera_loop(st: State, cap):
                     log("no camera access: turn it on in System Settings → Privacy & Security → Camera"
                         if problem == "cam_denied" else
                         f"could not open camera {st.args.camera} (try --list-cameras, then --camera N)")
-                    hud(st, problem)
+                    if permissions.allowed("camera") is not None:   # not asked yet: the guide does that
+                        hud(st, problem)
             if cap is None:
                 st.face = False
                 for _ in range(20):           # look again in a few seconds
@@ -437,7 +439,7 @@ def camera_loop(st: State, cap):
                 if st.model.ready:
                     with st.lock:
                         p, st.screen = st.model.predict(s.vec)
-                        st.head_out = st.model.head_outside(s.vec)
+                        st.head_out = st.model.head_outside(s.vec, st.screen)
                 else:                       # head mode works without calibration (main screen only)
                     p, st.screen = None, st.displays[0]["id"]
                 disp = [d for d in st.displays if d["id"] == st.screen] or st.displays
@@ -1106,8 +1108,6 @@ class UI:
         self.coach_on = cfg.get("coach", True)
         self.demo = cfg.get("demo", False)
         self.N.set_demo(self.demo)
-        if self.N.APP_PATH and "login" not in cfg:
-            self.N.set_login(True)          # first launch of the app: open at login (switch off in the menu)
 
     def _save_settings(self):
         st = self.st
@@ -1179,8 +1179,9 @@ class UI:
                 st.gaze = None
                 self.show_guide(None)
             self.show_hud({"kind": "eyes_on" if st.eyes_on else "eyes_off"})
+            self.ask_camera_if_new()
             if st.eyes_on and not st.model.ready and not st.stopped and not st.args.mouse_as_gaze \
-                    and (HOME / "onboarded").exists():
+                    and (HOME / "onboarded").exists() and permissions.allowed("camera"):
                 self.root.after(2500, lambda: self.start_calibration("all"))
         elif name.startswith("ai:"):
             pick = next((a for a in st.ais if a.id == name[3:]), None)
@@ -1225,6 +1226,7 @@ class UI:
                 if getattr(self, "_cam_was_shown", False):
                     self.camera.toggle(True, d=self.N.active_display(st))
                 self.show_hud({"kind": "camera_on"})
+                self.ask_camera_if_new()
         elif name == "recenter":
             if st.headptr is not None:
                 st.headptr.recenter()
@@ -1237,6 +1239,7 @@ class UI:
                 return self.show_hud({"kind": "no_hands"})
             HANDS.gestures = not HANDS.gestures
             self.show_hud({"kind": "gestures_on" if HANDS.gestures else "gestures_off"})
+            self.ask_camera_if_new()
         elif name == "phone":
             if not st.phone.ready:
                 return self.show_hud({"kind": "needs_cal"})
@@ -1324,21 +1327,52 @@ class UI:
         m.i_ai.setTitle_(self._t("m_ai"))
         m.set_ais(st.ais, st.ai)
 
-    def permissions(self):
-        import AVFoundation
-        import Quartz as Q
-        AV = AVFoundation.AVCaptureDevice
-        def av(t):
-            s = AV.authorizationStatusForMediaType_(t)
-            return True if s == 3 else None if s == 0 else False
-        def safe(f):
+    GUIDE_FILE = HOME / "guide.json"             # where the guide was, and what it already asked for
+
+    def _guide(self, **change):
+        try:
+            g = json.loads(self.GUIDE_FILE.read_text())
+        except Exception:
+            g = {}
+        if change:
+            g.update(change)
             try:
-                return bool(f())
+                self.GUIDE_FILE.write_text(json.dumps(g))
             except Exception:
-                return None
-        return dict(camera=av(AVFoundation.AVMediaTypeVideo), microphone=av(AVFoundation.AVMediaTypeAudio),
-                    accessibility=macos.ax_trusted(), screen=safe(Q.CGPreflightScreenCaptureAccess),
-                    input=safe(Q.CGPreflightListenEventAccess))
+                pass
+        return g
+
+    def permissions(self):
+        """For the guide: what is allowed, what was asked before, and if it takes a restart."""
+        p = permissions.status()
+        asked = self._guide().get("asked", [])
+        return dict(p, asked=[k for k in permissions.KINDS if k in asked or p[k] is False and k in ("camera", "microphone")],
+                    reopen=bool(self.N.APP_PATH) and p["input"] is True and not self.st.start_parts())
+
+    def ask_permission(self, kind):
+        """One at a time, and only after a click."""
+        if kind not in permissions.KINDS or permissions.allowed(kind):
+            return
+        again = kind in self.permissions()["asked"]
+        if again and not self.N.APP_PATH:         # it belongs to the terminal app: only Settings can change it
+            return self.N.open_settings(kind)
+        self._guide(asked=sorted({*self._guide().get("asked", []), kind}))
+        def go():
+            permissions.look_again()              # allowed in Settings meanwhile?
+            if not permissions.allowed(kind):
+                self.st.ui_queue.put(("ask", (kind, again)))
+        threading.Thread(target=go, daemon=True).start()
+
+    def ask_camera_if_new(self):
+        """Something that needs the camera was just switched on."""
+        if not self.st.stopped and self.st.camera_needed() and permissions.allowed("camera") is None:
+            self.ask_permission("camera")
+
+    def reopen(self):
+        import subprocess
+        subprocess.Popen(["/bin/sh", "-c", 'sleep 2; exec /usr/bin/open "$1"', "reopen", self.N.APP_PATH],
+                         start_new_session=True)
+        self.quit()
 
     def launcher_name(self):
         """The app macOS attributes our permissions to (whoever started us)."""
@@ -1359,7 +1393,9 @@ class UI:
                 break
         return "Terminal"
 
-    def show_onboarding(self, page=0):
+    def show_onboarding(self, page=None):
+        if page is None:                          # macOS may restart the app halfway through
+            page = self._guide().get("page", 0)
         if self.onboarding is None:
             self.onboarding = self.N.Onboarding(self, Path(__file__).with_name("onboarding.html"))
         self.onboarding.show(page)
@@ -1372,15 +1408,31 @@ class UI:
         a = msg.get("action")
         if a == "settings":
             self.N.open_settings(msg.get("pane"))
+        elif a == "ask":
+            self._guide(page="perms")
+            self.ask_permission(msg.get("kind"))
         elif a == "perms":
+            st.start_parts()
+            if self.onboarding is None:
+                return
             self.onboarding.update_perms()
+            if not (permissions.allowed("screen") and permissions.allowed("input")):
+                threading.Thread(target=permissions.look_again, daemon=True).start()
+        elif a == "reopen" and self.N.APP_PATH:
+            self._guide(page="perms")
+            self.reopen()
+        elif a == "login":
+            self._do_cmd("login")
         elif a == "ais":
             self.onboarding.update_ais()
         elif a == "ai":
             self._do_cmd("ai:" + str(msg.get("id")))
         elif a in ("close", "calibrate"):
             (HOME / "onboarded").touch()
+            self._guide(page=0)
             self.onboarding.close()
+            if a == "calibrate" and permissions.allowed("camera") is not True:
+                return self.ask_permission("camera")
             if a == "calibrate":
                 if not st.eyes_on:
                     st.eyes_on = True
@@ -1496,6 +1548,8 @@ class UI:
                     self._do_cmd(arg)
                 elif kind == "onboard":
                     self._onboarding_message(arg)
+                elif kind == "ask":
+                    permissions.ask(*arg, done=lambda: st.ui_queue.put(("onboard", {"action": "perms"})))
                 elif kind == "drag":
                     self._drag_since = time.time() if arg else None
                     if not arg and not self.drop_pinned:
@@ -1631,9 +1685,8 @@ class UI:
             self.calscreen.message(d, T("cal_recenter"), "")
             delay = 1400
         else:
-            sub = T("cal_intro") + "\n" + (T("cal_intro2") if self.st.args.head_motion else "Esc")
-            self.calscreen.message(d, T("cal_title"), sub)
-            delay = 3800 if self.st.args.head_motion else 2200
+            self.calscreen.message(d, T("cal_title"), T("cal_intro") + "\n" + T("cal_intro2"))
+            delay = 3800
         self.root.after(delay, self._calib_next)
 
     def _calib_next(self):
@@ -1651,13 +1704,7 @@ class UI:
             self.calscreen.message(d, self.N.T("cal_switch"), self.N.T("cal_switch_sub"))
             self.root.after(2200, self._calib_next)
             return
-        hint = None
-        if c["mode"] != "recenter" and self.st.args.head_motion:
-            # Vary head position between dots so the model learns how head movement
-            # shifts the gaze point (otherwise it only works from one exact spot).
-            hints = self.N.T("hints")
-            hint = hints[c["i"] % len(hints)]
-        self.calscreen.dot(d, gx, gy, c["i"] + 1, len(c["points"]), hint)
+        self.calscreen.dot(d, gx, gy, c["i"] + 1, len(c["points"]))
         self.root.after(850, lambda: self._collect(idx, (gx, gy), d["id"]))
 
     def _collect(self, idx, pt, did):
@@ -1668,7 +1715,7 @@ class UI:
             self.root.after(1000, self._calib_finish)
             return
         self.st.collecting = (idx, pt, did)
-        self.root.after(1600 if self.st.args.head_motion else 1000, self._stop_collect)
+        self.root.after(1000, self._stop_collect)
 
     def _stop_collect(self):
         self.st.collecting = None
@@ -1729,6 +1776,45 @@ def list_cameras():
         cap.release()
 
 
+def voice_keys(st, args, voice):
+    """The keys you hold to talk, command or write. Not started yet; None if there are none."""
+    binds = {}
+    if args.voice:
+        binds[args.ask_key] = "claude"
+        if args.command_key != "none":
+            binds[args.command_key] = "command"
+    if WRITER is not None and args.write_key != "none":
+        binds[args.write_key] = "write"
+    if not binds:
+        return None
+
+    def on_start(m):
+        if st.stopped or (m == "write" and not (HANDS.gestures and st.air_write)):     # off: keys do nothing
+            return False
+        if m != "write" and VOICE is None:                     # no microphone
+            return False
+        return WRITER.begin() if m == "write" else VOICE.begin(m)
+
+    def on_tap(m):                         # OK to what your AI wants to click or type
+        if m == "command" and not st.stopped and VOICE is not None:
+            VOICE.confirm()
+
+    def on_end(m):
+        if m == "write":
+            if not st.stopped:
+                WRITER.end()
+        elif VOICE is not None:
+            VOICE.end(m)
+
+    def on_cancel(m):
+        if m == "write":
+            WRITER.cancel()
+        elif VOICE is not None:
+            VOICE.cancel(m)
+
+    return voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log, on_tap=on_tap)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Gaze Bridge webcam eye tracker")
     ap.add_argument("--camera", type=int, default=0)
@@ -1774,8 +1860,6 @@ def main():
     ap.add_argument("--min-cutoff", type=float, default=0.4, help="lower = smoother but laggier")
     ap.add_argument("--beta", type=float, default=0.003)
     ap.add_argument("--alpha", type=float, default=1.0, help="ridge regularisation")
-    ap.add_argument("--no-head-motion", dest="head_motion", action="store_false",
-                    help="calibrate with a still head (faster, but only works from that position)")
     ap.add_argument("--no-voice", dest="voice", action="store_false", help="disable push-to-talk")
     ap.add_argument("--ask-key", default="right_option",
                     choices=["right_option", "right_command", "right_shift", "right_control", "fn"],
@@ -1828,42 +1912,27 @@ def main():
             WRITER = Writer(st)
         except Exception as e:
             log("hand tracking unavailable:", repr(e), "(run ./setup.sh to get the hand model)")
-    if args.voice:
-        from . import actions
-        if voice.ensure_mic_permission(log):
+    keys = voice_keys(st, args, voice)
+
+    def start_parts():
+        """Start what is allowed by now: at launch, and again as permissions come in, so
+        nothing here makes macOS ask. True once the keys work."""
+        global VOICE
+        if args.voice and VOICE is None and permissions.allowed("microphone"):
+            from . import actions
             args.mic_index, mic_name = voice.pick_microphone(args.mic)
             args.home = str(HOME)
             log(f"microphone: {mic_name}")
             VOICE = actions.VoiceController(st, AX, args, log, take_crop, make_pin)
             threading.Thread(target=VOICE.warm_up, daemon=True).start()
-    binds = {}
-    if VOICE is not None:
-        binds[args.ask_key] = "claude"
-        if args.command_key != "none":
-            binds[args.command_key] = "command"
-    if WRITER is not None and args.write_key != "none":
-        binds[args.write_key] = "write"
-    if binds:
-        def on_start(m):
-            if st.stopped or (m == "write" and not (HANDS.gestures and st.air_write)):     # off: keys do nothing
-                return False
-            return WRITER.begin() if m == "write" else VOICE.begin(m)
+        if keys is None:
+            return True
+        if keys.tap is None and permissions.allowed("input"):
+            keys.start()
+        return keys.tap is not None
 
-        def on_tap(m):                         # OK to what your AI wants to click or type
-            if m == "command" and not st.stopped and VOICE is not None:
-                VOICE.confirm()
-
-        def on_end(m):
-            if st.stopped and m == "write":
-                return
-            WRITER.end() if m == "write" else VOICE.end(m)
-
-        def on_cancel(m):
-            WRITER.cancel() if m == "write" else VOICE.cancel(m)
-
-        hk = voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log, on_tap=on_tap)
-        if hk.start():
-            log("hotkeys: " + ", ".join(f"hold {k.replace('_', ' ')} = {v}" for k, v in binds.items()))
+    st.start_parts = start_parts
+    start_parts()
     if args.mouse_as_gaze:
         args.preview = False
         args.cursor = st.cursor_mode = "off"
@@ -1876,8 +1945,6 @@ def main():
                 HANDS.gestures = cfg.get("gestures", HANDS.gestures)
         except Exception:
             pass
-        if not st.stopped and st.camera_needed():
-            ensure_camera_permission()
         # No camera or no permission: keep running, say so, and start when there is one.
         threading.Thread(target=camera_loop, args=(st, None), daemon=True).start()
     threading.Thread(target=worker_loop, args=(st,), daemon=True).start()
@@ -1890,9 +1957,14 @@ def main():
     signal.signal(signal.SIGINT, lambda *a: os._exit(0))   # quiet Ctrl+C
     signal.signal(signal.SIGTERM, lambda *a: os._exit(0))  # quit / reinstall: stop at once, no teardown race
     ui = UI(st)
+    p = permissions.status()
     if not (HOME / "onboarded").exists() or args.onboarding:
-        ui.root.after(600, ui.show_onboarding)               # its last page offers calibration
-    elif not args.mouse_as_gaze and not st.stopped and st.eyes_on and (args.calibrate or not st.model.ready):
+        ui.root.after(600, ui.show_onboarding)               # it asks for permissions and offers calibration
+    elif not st.stopped and (not p["accessibility"] or not p["input"] or (args.voice and p["microphone"] is None)
+                             or (st.camera_needed() and not args.mouse_as_gaze and p["camera"] is None)):
+        ui.root.after(600, lambda: ui.show_onboarding("perms"))
+    elif not args.mouse_as_gaze and not st.stopped and st.eyes_on and p["camera"] \
+            and (args.calibrate or not st.model.ready):
         ui.root.after(2500, lambda: st.ui_queue.put(("calibrate", "all")))
     try:
         ui.run()

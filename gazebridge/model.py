@@ -110,11 +110,14 @@ class GazeModel:
     def ready(self) -> bool:
         return self.beta is not None
 
-    def fit(self, X, Y, w=None):
+    def fit(self, X, Y, w=None, floor=0.0):
+        """floor: the least spread to assume per feature, so one that barely moved during
+        calibration can't throw the result off when it moves later."""
         X, Y = np.asarray(X, float), np.asarray(Y, float)
         w = np.ones(len(X)) if w is None else np.asarray(w, float)
         self.mu = (X * w[:, None]).sum(0) / w.sum()
         self.sd = np.sqrt(((X - self.mu) ** 2 * w[:, None]).sum(0) / w.sum()) + 1e-6
+        self.sd = np.maximum(self.sd, floor)
         Z = np.hstack([(X - self.mu) / self.sd, np.ones((len(X), 1))])
         reg = self.alpha * np.eye(Z.shape[1])
         reg[-1, -1] = 0  # don't shrink the intercept
@@ -137,7 +140,7 @@ class GazeModel:
         return m
 
 
-def leave_one_point_out_error(X, Y, groups, alpha=1.0) -> float:
+def leave_one_point_out_error(X, Y, groups, alpha=1.0, floor=0.0) -> float:
     """Mean error (in points) when each calibration dot is predicted by a model fit without it."""
     X, Y, groups = np.asarray(X), np.asarray(Y), np.asarray(groups)
     errs = []
@@ -145,9 +148,9 @@ def leave_one_point_out_error(X, Y, groups, alpha=1.0) -> float:
         tr, te = groups != g, groups == g
         if tr.sum() < 10 or te.sum() == 0:
             continue
-        m = GazeModel(alpha).fit(X[tr], Y[tr])
+        m = GazeModel(alpha).fit(X[tr], Y[tr], floor=floor)
         pred = np.array([m.predict(x) for x in X[te]]).mean(0)
-        errs.append(np.linalg.norm(pred - Y[te][0]))
+        errs.append(np.linalg.norm(pred - Y[te].mean(0)))
     return float(np.mean(errs)) if errs else float("nan")
 
 
@@ -252,7 +255,35 @@ CANDIDATE_SUBSETS = {
     "all": list(range(35)),
     "eyes+blend+head": [2, 3, 4, 5, 27, 28, 29, 30, 32, 33, 34],
 }
+# Calibrated from one spot: nothing was learned about moving the head around, so only
+# the eyes and the direction you face count.
+_EYE_QUAD = [6 + k for k, (i, j) in enumerate((i, j) for i in range(6) for j in range(i, 6)) if j < 4]
+ONE_SPOT_SUBSETS = {
+    "one spot": list(range(6)),
+    "one spot, blend": [2, 3, 4, 5],
+    "one spot, eyes": [2, 3, 4, 5, 27, 28, 29, 30],
+    "one spot, curved": list(range(6)) + _EYE_QUAD,
+}
+ONE_SPOT = 0.7                         # head stayed within 7 cm on every axis
 CANDIDATE_ALPHAS = (1.0, 10.0, 100.0)
+FLOOR = np.full(BASE_DIM + 8, 1e-6)
+FLOOR[[4, 5]] = 0.035                  # facing direction: 2 degrees
+
+
+def head_shift(x, spot):
+    """Move your head 5 cm to the right, keep your eyes and face at the same angle, and you
+    look 5 cm further right on the screen. The camera sees you mirrored (your right is its
+    left) and its up is up, so both signs flip."""
+    if spot is None:
+        return 0.0
+    return (spot[0] - np.asarray(x)[..., [32, 33]]) * 10 * spot[1]
+
+
+def head_offset(x, ref) -> float:
+    """cm between your head and the calibrated spot. Sideways and up or down shift the gaze
+    point directly; closer or farther only scales it, so that counts half."""
+    dx, dy, dz = np.asarray(x)[[32, 33, 34]] * 10 - ref["t"]
+    return float(math.sqrt(dx * dx + dy * dy + dz * dz / 4))
 
 
 class ScreenClassifier:
@@ -269,7 +300,7 @@ class ScreenClassifier:
         self.ids = sorted(set(D.tolist()))
         self.centroids = np.array([np.median(X[D == i], axis=0) for i in self.ids])
         within = np.concatenate([X[D == i] - c for i, c in zip(self.ids, self.centroids)])
-        self.scale = within.std(0) + 1e-3
+        self.scale = np.maximum(within.std(0), [0.04, 0.04, 0.3, 0.3, 0.3])   # 2 degrees, 3 cm
         return self
 
     def distances(self, x):
@@ -302,13 +333,16 @@ class ScreenModel:
         self.idx, self.alpha, self.display_id = idx, alpha, display_id
         self.model = GazeModel(alpha)
         self.error = None
+        self.spot = None         # (head position, pt per cm) when calibrated from one spot
 
     def fit(self, X, Y, w=None):
-        self.model.fit(np.asarray(X)[:, self.idx], Y, w)
+        X = np.asarray(X)
+        self.model.fit(X[:, self.idx], Y - head_shift(X, self.spot), w, floor=FLOOR[self.idx])
         return self
 
     def predict(self, x):
-        return self.model.predict(np.asarray(x)[self.idx])
+        x = np.asarray(x)
+        return self.model.predict(x[self.idx]) + head_shift(x, self.spot)
 
 
 class MultiScreenModel:
@@ -319,6 +353,7 @@ class MultiScreenModel:
         self.classifier = ScreenClassifier()
         self.screens: dict[int, ScreenModel] = {}
         self.last_screen = None
+        self.pt_per_cm: dict[int, float] = {}      # per display, from its physical size
 
     @property
     def ready(self):
@@ -340,20 +375,24 @@ class MultiScreenModel:
                 continue
             if choose or d not in old:
                 best = None
-                for name, idx in CANDIDATE_SUBSETS.items():
+                t = X[m & (G >= 0)][:, [32, 33, 34]]
+                still = len(t) > 0 and np.ptp(np.percentile(t, [5, 95], axis=0), axis=0).max() < ONE_SPOT
+                spot = (np.median(t[:, :2], axis=0), self.pt_per_cm.get(d, 40.0)) if still else None
+                Yg = Y[m & (G >= 0)] - head_shift(X[m & (G >= 0)], spot)
+                for name, idx in (ONE_SPOT_SUBSETS if still else CANDIDATE_SUBSETS).items():
                     for a in CANDIDATE_ALPHAS:
                         # only explicit dots (G >= 0) are used to score
-                        e = leave_one_point_out_error(X[m & (G >= 0)][:, idx], Y[m & (G >= 0)],
-                                                      G[m & (G >= 0)], a)
+                        e = leave_one_point_out_error(X[m & (G >= 0)][:, idx], Yg,
+                                                      G[m & (G >= 0)], a, FLOOR[idx])
                         if np.isfinite(e) and (best is None or e < best[0]):
                             best = (e, name, idx, a)
                 if best is None:
                     best = (float("nan"), "core", CANDIDATE_SUBSETS["core"], 10.0)
                 sm = ScreenModel(best[2], best[3], d)
-                sm.error, sm.subset = best[0], best[1]
+                sm.error, sm.subset, sm.spot = best[0], best[1], spot
             else:
                 sm = ScreenModel(old[d].idx, old[d].alpha, d)
-                sm.error, sm.subset = old[d].error, getattr(old[d], "subset", "?")
+                sm.error, sm.subset, sm.spot = old[d].error, getattr(old[d], "subset", "?"), old[d].spot
             sm.fit(X[m], Y[m], w[m])
             if d in old and not choose:
                 sm.model.bias = old[d].model.bias.copy()
@@ -386,8 +425,11 @@ class MultiScreenModel:
         self.last_screen = d
         return self.screens[d].predict(x), d
 
-    def head_outside(self, x, margin=0.6):
-        """How far (in cm) the head is outside the calibrated position range; 0 if inside."""
+    def head_outside(self, x, screen=None, margin=0.6):
+        """How far (in cm) the head is from where this screen was calibrated; 0 if near enough."""
+        ref = getattr(self, "head_ref", {}).get(screen)
+        if ref is not None and self.screens[screen].subset.startswith("one spot"):
+            return max(0.0, head_offset(x, ref) - 4)
         if getattr(self, "head_lo", None) is None:
             return 0.0
         h = np.asarray(x)[[32, 33, 34]]

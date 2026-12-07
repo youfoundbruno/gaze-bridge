@@ -129,16 +129,12 @@ S = {
         camera_on="Camera on", camera_on_sub="Following your eyes again",
         m_camera="Show Camera", m_howto="How Gaze Bridge Works…", m_pause="Pause Tracking",
         m_quit="Quit Gaze Bridge",
-        cal_title="Calibration", cal_intro="Keep your eyes on each dot until it fades.",
-        cal_intro2="Follow the small hint under each dot with your head.   Esc cancels.",
+        cal_title="Calibration", cal_intro="Sit the way you usually do and stay there.",
+        cal_intro2="Look at each dot until it fades.   Esc cancels.",
         cal_recenter="Look at the dot", cal_switch="Now this screen",
         cal_switch_sub="Turn to it the way you normally would",
         cal_done="Calibrated", cal_failed="Calibration didn't work",
         cal_failed_sub="Make sure your face is visible and well lit",
-        hints=["sit as usual", "lean a little left", "lean a little right", "sit a bit closer",
-               "sit back a bit", "head a little higher", "head a little lower", "sit as usual",
-               "lean left and closer", "lean right and back", "turn head slightly left",
-               "turn head slightly right", "sit as usual"],
         camera="Camera",
         write_title="Write in the air", write_sub="Pinch to draw  ·  release ⇧ to type it",
         reading="Reading your handwriting", typed="Typed", ink_empty="Nothing written",
@@ -229,17 +225,12 @@ S = {
         camera_on="Câmara ligada", camera_on_sub="A seguir o olhar outra vez",
         m_camera="Mostrar câmara", m_howto="Como funciona o Gaze Bridge…", m_pause="Pausar",
         m_quit="Sair do Gaze Bridge",
-        cal_title="Calibração", cal_intro="Mantenha os olhos em cada ponto até desaparecer.",
-        cal_intro2="Siga com a cabeça a pequena dica por baixo de cada ponto.   Esc cancela.",
+        cal_title="Calibração", cal_intro="Sente-se como habitualmente e fique assim.",
+        cal_intro2="Olhe para cada ponto até desaparecer.   Esc cancela.",
         cal_recenter="Olhe para o ponto", cal_switch="Agora este ecrã",
         cal_switch_sub="Vire-se para ele como faria normalmente",
         cal_done="Calibrado", cal_failed="A calibração não resultou",
         cal_failed_sub="Confirme que a cara está visível e bem iluminada",
-        hints=["sente-se como habitualmente", "incline-se um pouco para a esquerda",
-               "incline-se um pouco para a direita", "aproxime-se um pouco", "recue um pouco",
-               "cabeça um pouco mais acima", "cabeça um pouco mais abaixo", "sente-se como habitualmente",
-               "esquerda e mais perto", "direita e mais atrás", "vire a cabeça um pouco à esquerda",
-               "vire a cabeça um pouco à direita", "sente-se como habitualmente"],
         camera="Câmara",
         write_title="Escreva no ar", write_sub="Junte os dedos para desenhar  ·  solte o ⇧ para escrever",
         reading="A ler a sua letra", typed="Escrito", ink_empty="Nada escrito",
@@ -1456,11 +1447,13 @@ class Onboarding:
             "pinch": ("hand.pinch.fill", ("#30d158",)),
         }.items()}
         boot = dict(lang=ui_language(), icons=icons, page=page, perms=self.app.permissions(),
-                    launcher=self.app.launcher_name(), ais=self.ais(), ai=self.app.st.ai.id if self.app.st.ai else None)
+                    launcher="" if APP_PATH else self.app.launcher_name(), login=login_enabled() if APP_PATH else None,
+                    ais=self.ais(), ai=self.app.st.ai.id if self.app.st.ai else None)
         html = html.replace("/*BOOT*/", "window.BOOT = " + json.dumps(boot) + ";")
         self.web.loadHTMLString_baseURL_(html, None)
         NSApp.activateIgnoringOtherApps_(True)
         self.win.makeKeyAndOrderFront_(None)
+        self.win.orderFrontRegardless()      # a menu bar app doesn't always get to the front by itself
 
     def ais(self):
         self.app.st.find_ais()

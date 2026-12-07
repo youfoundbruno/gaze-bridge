@@ -149,10 +149,9 @@ claim:
 - **Commands respect the level.** "clica" needs element level, and "desce" and "foca"
   need window level. Otherwise you get "not precise enough — look closer" instead of a
   wrong click.
-- **Head hints:** if you drift more than about 6 cm closer or farther, or away from your
-  usual spot, an orange hint at the bottom of the screen says "aproxima-te / come a bit
-  closer", "afasta-te / sit back a bit" or "volta à posição habitual". Turn it off with
-  `--no-guidance`.
+- **Head hints:** if you sit well away from where you calibrated (about 12 cm closer or
+  farther, or 9 cm to a side) for a few seconds, an orange hint asks you back. It shows
+  for a few seconds, at most about once a minute. Turn it off in the menu or with `--no-guidance`.
 - **No jumping:** an element stays selected for at least 2 seconds. While you hold a voice
   key, the selection and glow freeze, and what's highlighted when you press is exactly
   what your AI or the command acts on.
@@ -200,14 +199,11 @@ recorded before your head turned are dropped automatically. The camera preview i
 hidden while you calibrate.
 
 ### Head movement, drift and recalibration
-- **Calibration asks you to move.** A hint under each dot tells you to lean left, sit
-  back and so on, while you keep looking at the dot. This teaches the model how head
-  position shifts your gaze. The model also uses distance-aware features: the effect of
-  an eye movement on the screen grows with how far you sit. `--no-head-motion` gives
-  the older still-head calibration.
-- **Leaving the calibrated range shows a warning.** If your head moves more than about
-  4 cm outside the positions seen during calibration, the camera preview says so, and
-  `status` reports `head_outside_cm`.
+- **You calibrate from one spot per screen:** the way you usually sit. Which way your head
+  faces picks the screen; your eyes and that angle find the point on it.
+- **Small shifts are corrected by geometry.** Move 5 cm to the right at the same angles and
+  you look 5 cm further right, so the gaze point is moved by that much, using the display's
+  physical size. Further away, precision drops from elements to windows.
 - **The model reads head pose** (yaw, pitch, roll, distance) together with eye
   position, so moving your head a little is fine.
 - **It learns from your clicks.** When you click near where it thinks you're looking,
@@ -223,13 +219,13 @@ hidden while you calibrate.
 
 Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk to …** picks your AI. **Eye Control** and **Hand Control** are the two main switches, and each shows its options only while it's on. Anything not proven yet is under **Experimental**: bolder selection, pointer and scrolling by gaze, air writing, iPhone features, Desk View, Demo Mode and the MCP setup.
 
-- **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions with live status, the AI apps found on your Mac (click the one to use), and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
+- **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions asked one by one (required and optional, with live status), the AI apps found on your Mac (click the one to use), and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
 - **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear at the bottom.
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to your AI.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
 - **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. It stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -s 'localhost:47800/menu?cmd=stop'` toggles it.
-- **Open at Login** (app only): starts Gaze Bridge when you log in. It's on after the first launch; switch it off in the menu.
+- **Open at Login** (app only): starts Gaze Bridge when you log in. Off until you turn it on, at the end of the guide or in the menu.
 
 ## Hand Control and phone
 

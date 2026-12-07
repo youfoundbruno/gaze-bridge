@@ -8,6 +8,8 @@ import time
 
 import numpy as np
 
+from .model import head_offset
+
 LEVELS = ("none", "screen", "window", "element")
 
 
@@ -21,6 +23,7 @@ class Confidence:
         self.reason = ""
         self.hint = None
         self._bad_since = None
+        self._hint_at = 0.0
 
     def update(self, model, vec, raw_point, screen, head_out_cm, face=True):
         if not face or model is None or not model.ready or screen not in model.screens:
@@ -55,26 +58,30 @@ class Confidence:
         self._guide(vec, screen, ref, head_out_cm)
         return level
 
+    AWAY_S, SHOW_S, QUIET_S = 3.0, 6.0, 60.0
+
     def _guide(self, vec, screen, ref, head_out_cm):
-        """A head hint when you've moved away from where you calibrated."""
-        if not self.guidance or ref is None:
-            self.hint = None
-            return
-        tz = vec[34] * 10
-        dz = tz - ref["t"][2]            # tz is negative: more negative = farther from the camera
-        hint = None
-        if dz < -6:
-            hint = "closer"
-        elif dz > 6:
-            hint = "back"
-        elif head_out_cm > 5:
-            hint = "usual"
+        """Ask you back to about where you calibrated, without nagging: only when you're
+        well away for a few seconds, for a few seconds, and at most once a minute."""
         now = time.time()
-        if hint:
-            self._bad_since = self._bad_since or now
-            self.hint = hint if now - self._bad_since > 1.5 else None
-        else:
+        if not self.guidance or ref is None:
             self._bad_since, self.hint = None, None
+            return
+        dz = vec[34] * 10 - ref["t"][2]  # negative: farther from the camera
+        ease = 0.7 if self.hint else 1.0 # once shown, come clearly back to clear it
+        away = None
+        if abs(dz) > 12 * ease:
+            away = "closer" if dz < 0 else "back"
+        elif head_offset(vec, ref) > 9 * ease:
+            away = "usual"
+        if not away:
+            self._bad_since, self.hint = None, None
+            return
+        self._bad_since = self._bad_since or now
+        if self.hint:
+            self.hint = away if now - self._hint_at < self.SHOW_S else None
+        elif now - self._bad_since > self.AWAY_S and now - self._hint_at > self.QUIET_S:
+            self.hint, self._hint_at = away, now
 
     def to_json(self):
         return dict(gaze_level=self.level,
