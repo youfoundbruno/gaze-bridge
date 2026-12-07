@@ -105,11 +105,11 @@ def ui_language() -> str:
 
 S = {
     "en": dict(
-        listening="Listening", listening_ai="Release ⌥ to send to {ai}", listening_field="Release the pinch to write it here",
+        listening="Listening", listening_ai="Release ⌥ to send to {ai}", listening_hand="Lower your hand to send to {ai} · 👎 cancels", listening_field="Release the pinch to write it here",
         listening_cmd="Say a command — release ⌘ when done",
         transcribing="Transcribing", transcribing_sub="On this Mac, privately",
         sent="Sent to {ai}", pasted="Ready in {ai} — review and send",
-        nothing="Nothing sent", nothing_sub="I didn't hear anything",
+        nothing="Nothing sent", nothing_sub="I didn't hear anything", no_lips_sub="I didn't see you talking",
         cancelled="Cancelled", done="Done", not_understood="Didn't catch that",
         imprecise_el="Not precise enough for an element", imprecise_win="Not precise enough for a window",
         imprecise_sub="Look a bit closer, or sit where you calibrated",
@@ -133,7 +133,7 @@ S = {
         m_voice_only="Voice only — camera off", m_hands_only="Following your hand",
         m_following="Following your gaze", m_paused="Paused", m_screen="Screen", m_precision="Precision",
         lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
-        m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command",
+        m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command", m_lips="🤙 Only When My Lips Move",
         m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Show Hints", m_cursor="Pointer Follows Gaze",
         m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…", m_quick="Quick Calibration", m_cal="Calibration",
         m_over="Start Over", m_erase="Erase All Calibration and Begin Again",
@@ -203,7 +203,7 @@ S = {
         desk_none="No Desk View camera", desk_none_sub="Use your iPhone as the Mac's webcam (Continuity Camera)",
         m_guide="Gesture Guide", m_coach="Show Hand Guide",
         pose_wand="Wand", pose_grab="Dragging", pose_talk="Listening", pose_press="Click… hold to drag or talk", pose_pinch="Pinch", pose_palm="Open palm", pose_vee="Two fingers",
-        pose_point="Pointing", pose_fist="Fist", pose_hand="Hand", pose_none="Hand",
+        pose_point="Pointing", pose_fist="Fist", pose_call="Talking to your AI", pose_hand="Hand", pose_none="Hand",
         hand_none="Hand not in view", hand_ok="Tracking well",
         hint_raise="Raise your hand in front of the camera", hint_right="Move your hand a little right",
         hint_left="Move your hand a little left", hint_lower="Lower your hand a little",
@@ -215,6 +215,7 @@ S = {
         g_talk="🎙  Wand + pinch and hold a field, list or slider — speak, let go",
         g_tap="🤏  Quick pinch — click what your eyes selected",
         g_palm="✋  Open palm, hold 1 s — pause / resume",
+        g_call="🤙  Call me, held up — talk to your AI",
         g_thumb="👍  Thumbs up — next field, or Return",
         g_vee="✌️  Two fingers up or down — scroll (also leaves the wand)",
         g_down="👎  Thumbs down — undo",
@@ -235,11 +236,11 @@ S = {
         mirror_glance_off="Glance won't open Mirroring",
     ),
     "pt": dict(
-        listening="A ouvir", listening_ai="Solte o ⌥ para enviar para {ai}", listening_field="Abra os dedos para escrever aqui",
+        listening="A ouvir", listening_ai="Solte o ⌥ para enviar para {ai}", listening_hand="Baixe a mão para enviar para {ai} · 👎 cancela", listening_field="Abra os dedos para escrever aqui",
         listening_cmd="Diga um comando — solte o ⌘ no fim",
         transcribing="A transcrever", transcribing_sub="Neste Mac, em privado",
         sent="Enviado para {ai}", pasted="Pronto em {ai} — reveja e envie",
-        nothing="Nada enviado", nothing_sub="Não ouvi nada",
+        nothing="Nada enviado", nothing_sub="Não ouvi nada", no_lips_sub="Não vi os lábios a mexer",
         cancelled="Cancelado", done="Feito", not_understood="Não percebi",
         imprecise_el="Sem precisão para um elemento", imprecise_win="Sem precisão para uma janela",
         imprecise_sub="Olhe mais de perto ou sente-se onde calibrou",
@@ -263,7 +264,7 @@ S = {
         m_voice_only="Só voz — câmara desligada", m_hands_only="A seguir a mão",
         m_following="A seguir o olhar", m_paused="Em pausa", m_screen="Ecrã", m_precision="Precisão",
         lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
-        m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando",
+        m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando", m_lips="🤙 Só quando mexo os lábios",
         m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Mostrar dicas", m_cursor="Ponteiro segue o olhar",
         m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…", m_quick="Calibração rápida", m_cal="Calibração",
         m_over="Começar do zero", m_erase="Apagar toda a calibração e recomeçar",
@@ -333,7 +334,7 @@ S = {
         desk_none="Sem câmara de vista da secretária", desk_none_sub="Use o iPhone como câmara do Mac (Câmara de Continuidade)",
         m_guide="Guia de gestos", m_coach="Mostrar guia da mão",
         pose_wand="Varinha", pose_grab="A arrastar", pose_talk="A ouvir", pose_press="Clique… mantenha para arrastar ou falar", pose_pinch="Pinça", pose_palm="Palma aberta", pose_vee="Dois dedos",
-        pose_point="A apontar", pose_fist="Punho", pose_hand="Mão", pose_none="Mão",
+        pose_point="A apontar", pose_fist="Punho", pose_call="A falar com a IA", pose_hand="Mão", pose_none="Mão",
         hand_none="Mão fora de vista", hand_ok="A seguir bem",
         hint_raise="Levante a mão à frente da câmara", hint_right="Mova a mão um pouco para a direita",
         hint_left="Mova a mão um pouco para a esquerda", hint_lower="Baixe um pouco a mão",
@@ -345,6 +346,7 @@ S = {
         g_talk="🎙  Varinha + pinça mantida num campo, lista ou cursor — fale, solte",
         g_tap="🤏  Pinça rápida — clicar no que os olhos selecionaram",
         g_palm="✋  Palma aberta 1 s — pausar / retomar",
+        g_call="🤙  Sinal de telefone, mantido — falar com a IA",
         g_thumb="👍  Polegar para cima — campo seguinte, ou Enter",
         g_vee="✌️  Dois dedos para cima ou baixo — deslocar (também sai da varinha)",
         g_down="👎  Polegar para baixo — desfazer",
@@ -1122,7 +1124,7 @@ class HandCoach:
              "press": ("hand.tap.fill", "#bf5af2"),
              "pinch": ("hand.pinch.fill", "#30d158"), "palm": ("hand.raised.fill", "#30d158"),
              "vee": ("hand.point.up.fill", "#30d158"), "point": ("hand.point.up.left.fill", "#30d158"),
-             "fist": ("hand.raised.fill", "#8e8e93"), "hand": ("hand.raised.fill", "#30d158"),
+             "call": ("phone.fill", "#ff375f"), "fist": ("hand.raised.fill", "#8e8e93"), "hand": ("hand.raised.fill", "#30d158"),
              None: ("hand.raised.slash.fill", "#ff9f0a")}
 
     def __init__(self, main_h, region):
@@ -1534,6 +1536,7 @@ class MenuController(NSObject):
     def copyMcp_(self, s): self.app.cmd("mcp:" + str(s.representedObject()))
     def toggleGlow_(self, s): self.app.cmd("glow")
     def toggleHints_(self, s): self.app.cmd("hints")
+    def toggleLips_(self, s): self.app.cmd("lip_check")
     def toggleFollow_(self, s): self.app.cmd("glow_follow")
     def toggleCoach_(self, s): self.app.cmd("coach")
     def toggleBold_(self, s): self.app.cmd("bold")
@@ -1653,7 +1656,7 @@ class MenuBar:
         self.i_guide = add(T("m_guide"), icon="list.bullet.rectangle", indent=1)
         sub = submenu(self.i_guide)
         guide = {key: add(T(key), enabled=False, icon=icon, to=sub) for icon, key in (
-            ("hand.point.up.left", "g_point"), ("hand.pinch", "g_drag"), ("mic", "g_talk"), ("hand.tap", "g_tap"),
+            ("hand.point.up.left", "g_point"), ("hand.pinch", "g_drag"), ("mic", "g_talk"), ("phone", "g_call"), ("hand.tap", "g_tap"),
             ("hand.raised.fingers.spread", "g_palm"), ("hand.thumbsup", "g_thumb"), ("hand.thumbsdown", "g_down"), ("arrow.up.and.down", "g_vee"), ("chevron.left.chevron.right", "g_flick"),
             ("arrow.left.and.right", "g_swipe"), ("iphone.gen3.radiowaves.left.and.right", "g_drop"),
             ("hand.draw", "g_write"))}
@@ -1666,6 +1669,7 @@ class MenuBar:
         self.ai_shown = None
         add(T("m_talk"), enabled=False, icon="option", indent=1)
         add(T("m_cmd"), enabled=False, icon="command", indent=1)
+        self.i_lips = add(T("m_lips"), "toggleLips:", icon="mouth", indent=1)
         line()
 
         self.i_camera = add(T("m_camera"), "toggleCamera:", icon="camera")

@@ -35,6 +35,7 @@ from . import ai, devices, macos, permissions, pickers
 from .conditions import Conditions, judge, measure
 from .confidence import Confidence
 from .hands import PhoneGlance
+from .lips import Lips
 from .model import (MAX_SPOTS, SAME_SPOT_CM, FixationDetector, HeadPointer, HeadRefine, MultiScreenModel,
                     OneEuro, features, stance, stances_apart)
 
@@ -123,6 +124,9 @@ class State:
         self.args = args
         self.lock = threading.RLock()
         self.displays = macos.displays()
+        self.asking = False            # the call sign is up and being recorded
+        self.lips = Lips()
+        self.lip_check = True          # with the call sign, only sound from when your lips move counts
         self.undo = (0.0, None)        # when Gaze Bridge last changed a control, and in which app
         self.bounds: dict = {}         # display id -> (x, y, w, h) the saved dots belong to
         self.calibrating = False
@@ -404,6 +408,8 @@ def let_go(st: State):
         threading.Thread(target=close_choice, args=(st,), daemon=True).start()
     if HANDS.wand.talking:
         st.work_queue.put(("gesture", ("talk", None)))
+    if HANDS.asking:
+        st.work_queue.put(("gesture", ("ask", None)))
     HANDS.release()
     st.ui_queue.put(("drag", False))
     st.ui_queue.put(("press", None))
@@ -489,7 +495,7 @@ def camera_loop(st: State, cap):
                 if idle:
                     let_go(st)
             st.recent_samples.clear()         # stale samples would spoil a later recenter
-        holding = HANDS is not None and (HANDS.wand.on or HANDS.air.down)
+        holding = HANDS is not None and (HANDS.wand.on or HANDS.air.down or HANDS.asking)
         if holding and not HANDS.gestures:
             let_go(st)                        # Hand Control was just turned off
         if abs(time.time() - away_t) > 2:
@@ -588,6 +594,8 @@ def camera_loop(st: State, cap):
                          res.facial_transformation_matrixes[0] if res.facial_transformation_matrixes else None,
                          W, H, now)
         st.face = s is not None
+        if st.asking:
+            st.lips.add(now, res.face_landmarks[0] if s is not None else None, s.yaw if s is not None else 0.0, W / H)
         check_conditions(st, frame, res.face_landmarks[0] if s is not None else None, s.blink if s is not None else 0.0)
         if not st.eyes_on:                    # the face only helps tell a hand from an ear
             st.gaze = st.raw_gaze = None
@@ -1060,6 +1068,19 @@ def do_gesture(st: State, ev):
             threading.Thread(target=VOICE.end if val is False else VOICE.cancel, args=(mode,),
                              daemon=True).start()
         return
+    if kind == "ask":                                      # the call sign: like holding right Option
+        if VOICE is None:
+            return
+        if val:
+            if st.choice is not None:
+                close_choice(st)
+            st.lips = Lips()                               # the last one may still be in use
+            st.asking = True                               # from now on, so the first word is seen too
+            st.asking = VOICE.begin("claude", lips=st.lips if st.lip_check else None, hand=True)
+        elif st.asking:                                    # never end a recording a key started
+            st.asking = False
+            threading.Thread(target=VOICE.end if val is False else VOICE.cancel, args=("claude",), daemon=True).start()
+        return
     if kind == "wand_click":
         st.ui_queue.put(("press", None))
         st.ui_queue.put(("ripple", (*val, "#30d158")))
@@ -1359,6 +1380,7 @@ class UI:
         "transcribing": ("text.bubble.fill", "#0a84ff", "transcribing", "transcribing_sub", "spinner", None),
         "sent": ("paperplane.fill", "#30d158", "sent", None, None, 2.2),
         "pasted": ("doc.on.clipboard.fill", "#30d158", "pasted", None, None, 2.6),
+        "no_lips": ("mouth", "#8e8e93", "nothing", "no_lips_sub", None, 3.0),
         "nothing": ("mic.slash.fill", "#8e8e93", "nothing", "nothing_sub", None, 1.6),
         "cancelled": ("xmark.circle.fill", "#8e8e93", "cancelled", None, None, 1.2),
         "error": ("exclamationmark.triangle.fill", "#ff9f0a", "error", "error_sub", None, 2.6),
@@ -1519,6 +1541,7 @@ class UI:
             self.glow.visible = cfg.get("glow", True)
             self.glow.follow = cfg.get("glow_follow", True)
         st.conf.guidance = cfg.get("hints", st.conf.guidance)
+        st.lip_check = cfg.get("lip_check", True) is True
         self._set_bold(cfg.get("bold", False))
         if HANDS is not None:
             HANDS.gestures = cfg.get("gestures", HANDS.gestures)
@@ -1537,7 +1560,7 @@ class UI:
     def _save_settings(self):
         st = self.st
         cfg = dict(glow=self.glow.visible if self.glow else True, glow_follow=self.glow.follow if self.glow else True,
-                   hints=st.conf.guidance, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
+                   hints=st.conf.guidance, lip_check=st.lip_check, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch, air_write=st.air_write,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
                    login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
@@ -1574,6 +1597,8 @@ class UI:
             self.glow.follow = not self.glow.follow
         elif name == "bold":
             self._set_bold(not self.bold)
+        elif name == "lip_check":
+            st.lip_check = not st.lip_check
         elif name == "hints":
             st.conf.guidance = not st.conf.guidance
             if not st.conf.guidance:
@@ -1748,6 +1773,7 @@ class UI:
         m.i_follow.setState_(on(self.glow is not None and self.glow.follow))
         m.i_bold.setState_(on(self.bold))
         m.i_hints.setState_(on(st.conf.guidance))
+        m.i_lips.setState_(on(st.lip_check))
         m.i_cursor.setState_(on(st.cursor_mode != "off"))
         m.i_scroll.setState_(on(st.scroll_on))
         m.i_camera.setState_(on(self.camera.shown))
@@ -1946,7 +1972,7 @@ class UI:
         d = self.N.active_display(self.st)
         if kind == "listening":
             self.listening = True
-            key = {"claude": "listening_ai", "dictate": "listening_field"}.get(ev.get("mode"), "listening_cmd")
+            key = {"claude": "listening_hand" if ev.get("hand") else "listening_ai", "dictate": "listening_field"}.get(ev.get("mode"), "listening_cmd")
             if ev.get("mode") == "choose" and VOICE.control:
                 k = VOICE.control["kind"]
                 key = "listening_" + (k if k in ("switch", "file", "list") or k in pickers.KINDS else "choice")

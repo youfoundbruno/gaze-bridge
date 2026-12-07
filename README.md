@@ -271,6 +271,7 @@ All of these use the same webcam and stay on your Mac.
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - **two fingers ✌️ flicked sideways** go back (left) or forward (right), in browsers, Finder and other apps with a Back menu item;
   - an **open palm** held for a second pauses or resumes;
+  - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, like holding right ⌥. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it, and only sound from around the moments your lips move is used, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used. Menu → **🤙 Only When My Lips Move** turns the lip check off;
   - a **thumbs up** 👍 goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
   - a **thumbs down** 👎 held for a moment undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
   - an **open hand swiped** quickly sideways switches desktop (Space).
@@ -413,6 +414,7 @@ The camera turns off while the screen is locked or asleep.
 | `gazebridge/ui_native.py` | menu bar, pills, panels, onboarding (AppKit via PyObjC) |
 | `gazebridge/glow.py` | the gaze glow and highlights (Core Animation) |
 | `gazebridge/voice.py`, `actions.py` | push-to-talk, Whisper, commands |
+| `gazebridge/lips.py` | keeps only the sound from when your lips move (call sign) |
 | `gazebridge/iphone.py` | iPhone Mirroring control |
 | `gazebridge/mcp_server.py` | MCP server for AI tools |
 | `gazebridge/ai.py` | finds your AI apps, reaches terminal tabs, turns requests into actions |

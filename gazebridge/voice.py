@@ -54,6 +54,7 @@ class Recorder:
         self.done = threading.Event()
         self.stream = None
         self.level = 0.0
+        self.t0 = 0.0                # when the first sound was recorded
 
     def start(self, until_silence=False, max_s=90.0, silence_s=1.6, give_up_s=8.0):
         self.frames, self.done, self.spoke = [], threading.Event(), not until_silence
@@ -62,6 +63,8 @@ class Recorder:
 
         def cb(indata, frames, t, status):
             x = indata[:, 0].copy()
+            if not self.frames:
+                self.t0 = time.time() - len(x) / RATE
             self.frames.append(x)
             rms = float(np.sqrt(np.mean(x ** 2)) + 1e-9)
             self.level = rms

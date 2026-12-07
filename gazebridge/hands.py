@@ -73,6 +73,9 @@ class Hands:
         self._flick = []         # (time, x, y) while two fingers are up
         self._flick_rest = True  # the hand came to rest since the last flick
         self._swipe_block = 0.0
+        self.asking = False      # the call sign is up: you're talking to your AI
+        self._call_since = self._call_seen = self._no_since = None
+        self._hush = None        # after the sign: until when, and while the hand still makes another one
         self.touch_frame = None      # iPhone Mirroring window while air touch is on
         self._touch_pinch = False
         from .iphone import AirTouch
@@ -88,6 +91,7 @@ class Hands:
         self.air.update(None, None, False)
         self._touch_pinch = self._wand_pinch = False
         self._wand_arm = self._vee_since = self._pinch_t = None
+        self.asking, self._call_since, self._hush = False, None, None
 
     # ------------------------------------------------------------- writing
     def begin_write(self):
@@ -145,7 +149,11 @@ class Hands:
             if self.touch_frame is not None or self.air.down:
                 self.air.update(self.touch_frame, None, False)
             ev = []
-            if self.wand.on and now > self._wand_until:
+            if self.asking:
+                self._ask(False, False, now, ev)
+            else:
+                self._call_since = self._hush = None
+            if self.wand.on and now > self._wand_until and not self.asking:
                 if self.wand.down:
                     ev.append(("drag", False))
                 if self.wand.talking:
@@ -167,6 +175,9 @@ class Hands:
         u, v = self.fx((u, v), now)
         u, v = float(np.clip(u, 0, 1)), float(np.clip(v, 0, 1))
 
+        dropped = []
+        if self.asking and (self.writing or self.touch_frame is not None or not self.gestures):
+            self.asking, dropped = False, [("ask", None)]
         with self.lock:
             self.tip = (u, v)
             if self.writing:
@@ -179,18 +190,18 @@ class Hands:
                     last = self.strokes[-1][-1]
                     if math.hypot(u - last[0], (v - last[1]) / PAD_ASPECT) > 0.002:
                         self.strokes[-1].append((u, v))
-                return []
+                return dropped
         if self.touch_frame is not None:      # your finger on the mirrored iPhone
             if not self._touch_pinch and pinch < 0.28:
                 self._touch_pinch = True
             elif self._touch_pinch and pinch > 0.42:
                 self._touch_pinch = False
             self.air.update(self.touch_frame, (u, v), self._touch_pinch)
-            return []
+            return dropped
         if self.air.down:
             self.air.update(None, None, False)
         if not self.gestures:
-            return []
+            return dropped
         return self._gestures(h, ar, pinch, ext, u, v, now)
 
     def _coach(self, res, now, W, H):
@@ -223,7 +234,9 @@ class Hands:
             hint = "whole"
         pinch = _d(h[4], h[8], ar) / (size + 1e-6)
         ext = [_d(h[0], h[t], ar) > _d(h[0], h[q], ar) * 1.12 for t, q in ((8, 6), (12, 10), (16, 14), (20, 18))]
-        if self.wand.on:
+        if self.asking or (self._call(h, ar, ext) and not self.palm_only):
+            pose = "call"
+        elif self.wand.on:
             pose = "talk" if self.wand.talking else "grab" if self.wand.down else "press" if self.wand.pending else "wand"
         elif pinch < 0.28:
             pose = "pinch"
@@ -239,6 +252,38 @@ class Hands:
             pose = "hand"
         st.update(seen=True, t=now, x=sum(xs) / len(xs), y=sum(ys) / len(ys),
                   box=(min(xs), min(ys), max(xs), max(ys)), pose=pose, hint=hint)
+
+    @staticmethod
+    def _call(h, ar, ext) -> bool:
+        """The "call me" sign: only the thumb and the little finger out, far apart."""
+        size = _d(h[0], h[9], ar) + 1e-6
+        return ext == [False, False, False, True] and _d(h[4], h[5], ar) > 0.55 * size and _d(h[4], h[20], ar) > 1.5 * size
+
+    CALL_S = 0.45             # hold the sign this long to start
+    LOST_S = 0.6              # gone this long: you're done. The last word is still heard
+
+    def _ask(self, call, thumbs_down, now, ev) -> bool:
+        """Talk to your AI while the call sign is up. True while it is: nothing else counts.
+        Thumbs down throws it away."""
+        if not self.asking:
+            # the camera can miss the sign for a picture or two
+            self._call_seen = now if call else self._call_seen
+            if not call and (self._call_since is None or now - self._call_seen > 0.12):
+                self._call_since = None
+                return False
+            self._call_since = self._call_since or now
+            if not call or now - self._call_since < self.CALL_S:
+                return True
+            self.asking, self._no_since = True, None
+            ev.append(("ask", True))
+        if call:
+            self._call_seen = now
+        self._no_since = (self._no_since or now) if thumbs_down else None
+        stop = self._no_since is not None and now - self._no_since > 0.35
+        if stop or now - self._call_seen > self.LOST_S:
+            self.asking, self._call_since, self._hush = False, None, now + 0.5
+            ev.append(("ask", None if stop else False))
+        return True
 
     def _thumb(self, up, now, ev):
         """Thumb held up: Return or the next field. Held down: undo."""
@@ -289,6 +334,7 @@ class Hands:
            thumbs up, hold 0.6 s     -> next field of a form, else Return (send / confirm)
            thumbs down, hold 0.7 s   -> undo
            two fingers, flick aside  -> left: back, right: forward
+           call sign, held up        -> talk to your AI; lower it to send, thumbs down to cancel
            open hand, fast sideways  -> next / previous desktop (Space)"""
         ev = []
         index, middle, ring, pinky = ext
@@ -309,6 +355,19 @@ class Hands:
             else:
                 self._palm_since = None
             return ev
+
+        # ---- call sign: talk to your AI. The wand stays where it is, so what it points at is meant
+        if self._hush is not None:
+            if now < self._hush or thumbs_up or thumbs_down or palm:
+                self._wand_until = now + 1.5
+                return ev                          # the hand is still on its way down
+            self._hush = None
+        busy = self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending or self._pinch_t is not None
+        if self.asking or not busy:
+            if self._ask(self._call(h, ar, ext) and (self.asking or not self.suspect), thumbs_down, now, ev):
+                self._wand_until = now + 1.5
+                self._thumb_since = self._down_since = self._palm_since = self._point_since = self._wand_arm = None
+                return ev
 
         # ---- wand: knuckle-anchored so pinching doesn't move the pointer
         wx, wy = 1 - h[5].x, h[5].y

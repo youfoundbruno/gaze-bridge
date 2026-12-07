@@ -19,8 +19,9 @@ import time
 from pathlib import Path
 
 from . import ai, macos, pickers, spoken
+from .lips import only_yours
 from .spoken import NEGATED, normalize
-from .voice import Recorder, Transcriber, silent, sound
+from .voice import RATE, Recorder, Transcriber, silent, sound
 
 CANCEL_WORDS = {"cancel", "cancela", "cancelar", "esquece", "nevermind", "never mind", "deixa"}
 
@@ -87,6 +88,7 @@ class VoiceController:
         self._failed = False
         self.snapshot = None
         self.mode = None
+        self.lips = None
         self._typed_in = None               # the app that got the last dictated text
         self._pending = None                # (until, what to do): waiting for the user's OK
         self.shots = Path(args.home) / "shots"
@@ -116,7 +118,9 @@ class VoiceController:
             self._loading = False
 
     # ------------------------------------------------------------- lifecycle
-    def begin(self, mode: str, until_silence=False):
+    def begin(self, mode: str, until_silence=False, lips=None, hand=False):
+        """lips: the camera watches your mouth, and only what you say yourself counts.
+        hand: started by the call sign."""
         if not self.model_ready:            # the first start downloads it: don't act on this minutes later
             threading.Thread(target=self.warm_up, daemon=True).start()
             self.hud("model_loading")
@@ -131,6 +135,7 @@ class VoiceController:
                 self._pending = None
         try:
             self.mode = mode
+            self.lips = lips
             gx, gy, level, sel = self._target()
             self.st.ui_queue.put(("lock", True))      # freeze the selection while you speak
             self.snapshot = {"x": gx, "y": gy, "level": level, "selection": sel,
@@ -140,7 +145,7 @@ class VoiceController:
             self.rec.start(until_silence=until_silence, max_s=90.0 if until_silence else 300.0)
             sound("Tink")
             self.st.ui_queue.put(("ripple", (gx, gy, "#ff453a")))
-            self.hud("listening", mode=mode)
+            self.hud("listening", mode=mode, hand=hand)
             threading.Thread(target=self._wait_silence if until_silence else self._wait_limit,
                              args=(mode, self.snapshot, self.rec.done), daemon=True).start()
             self._started.set()
@@ -210,6 +215,15 @@ class VoiceController:
             if self._failed:
                 return
             sound("Pop")
+            if self.lips is not None and len(audio):
+                spans = self.lips.talking(self.rec.t0, self.rec.t0 + len(audio) / RATE)
+                if spans is not None:
+                    was, audio = len(audio), only_yours(audio, RATE, self.rec.t0, spans)
+                    self.log(f"lips: kept {len(audio) / RATE:.1f} of {was / RATE:.1f} s")
+                    if not len(audio):
+                        return self.hud("no_lips")
+                else:
+                    self.log("lips: not seen well enough, all sound kept")
             self.hud("transcribing")
             text, lang = ("", None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio, self._likely(mode))
             self.log(f"heard ({lang}): {len(text.split())} words")      # never the words themselves
