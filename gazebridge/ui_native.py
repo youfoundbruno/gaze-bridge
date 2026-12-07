@@ -119,7 +119,10 @@ S = {
         lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
         m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command",
         m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Position Hints", m_cursor="Pointer Follows Gaze",
-        m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…",
+        m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…", m_quick="Quick Calibration", m_cal="Calibration",
+        m_over="Start Over", m_erase="Erase All Calibration and Begin Again",
+        quick_title="Quick calibration", quick_intro="Stay as you are and look at 5 dots.   Esc cancels.",
+        offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration",
         m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
         m_turn_off="Turn Off Camera", m_turn_on="Turn On Camera", m_off="Camera off — nothing is running",
         camera_off="Camera off", camera_off_sub="Gaze Bridge is idle. Turn it back on from the menu bar",
@@ -215,7 +218,10 @@ S = {
         lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
         m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando",
         m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Dicas de posição", m_cursor="Ponteiro segue o olhar",
-        m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…",
+        m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…", m_quick="Calibração rápida", m_cal="Calibração",
+        m_over="Começar do zero", m_erase="Apagar toda a calibração e recomeçar",
+        quick_title="Calibração rápida", quick_intro="Fique como está e olhe para 5 pontos.   Esc cancela.",
+        offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
         m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — nada a correr",
         camera_off="Câmara desligada", camera_off_sub="O Gaze Bridge está parado. Ligue-o de novo na barra de menus",
@@ -1197,6 +1203,8 @@ class MenuController(NSObject):
     def toggleStop_(self, s): self.app.cmd("stop")
     def recenter_(self, s): self.app.cmd("recenter")
     def recalibrate_(self, s): self.app.cmd("recalibrate")
+    def quickCal_(self, s): self.app.cmd("quick_cal")
+    def eraseCal_(self, s): self.app.cmd("erase_cal")
     def howto_(self, s): self.app.cmd("onboarding")
     def quit_(self, s): self.app.cmd("quit")
 
@@ -1283,8 +1291,14 @@ class MenuBar:
         self.i_glow = add(T("m_glow"), "toggleGlow:", icon="sparkles", indent=1)
         self.i_follow = add(T("m_follow"), "toggleFollow:", icon="circle.dotted.circle", indent=2)
         self.i_hints = add(T("m_hints"), "toggleHints:", icon="figure.seated.side", indent=1)
-        self.i_recenter = add(T("m_recenter"), "recenter:", icon="scope", indent=1)
-        self.i_recal = add(T("m_recal"), "recalibrate:", icon="circle.grid.3x3", indent=1)
+        self.i_cal = add(T("m_cal"), icon="circle.grid.3x3", indent=1)
+        cal = submenu(self.i_cal)
+        for key, action, icon in (("m_recenter", "recenter:", "scope"), ("m_quick", "quickCal:", "circle.grid.2x2"),
+                                  ("m_recal", "recalibrate:", "circle.grid.3x3")):
+            add(T(key), action, icon=icon, to=cal)
+        cal.addItem_(NSMenuItem.separatorItem())
+        over = submenu(add(T("m_over"), icon="trash", to=cal))       # one step further in: not by accident
+        add(T("m_erase"), "eraseCal:", icon="trash", to=over)
         line()
         self.hands = mode(T("m_gestures"), "hand.point.up.left.fill", "switchHands:")
         self.i_coach = add(T("m_coach"), "toggleCoach:", icon="hand.raised.square", indent=1)
@@ -1347,7 +1361,7 @@ class MenuBar:
         self.eyes.set(e)
         self.hands.set(h)
         show = lambda on, *items: [it.setHidden_(not on) for it in items]
-        show(e and not off, self.detail, self.i_glow, self.i_hints, self.i_recenter, self.i_recal)
+        show(e and not off, self.detail, self.i_glow, self.i_hints, self.i_cal)
         show(e and not off and s["glow"], self.i_follow)
         show(h and not off, self.i_coach, self.i_guide)
         show(e, self.i_tap)

@@ -47,6 +47,7 @@ COMMANDS = [
     ("scroll_up", r"\b(scroll up|up|sobe|subir|cima|acima|rola para cima)\b"),
     ("focus", r"\b(focus|foca|focar|ativa|ativar|activate|switch to|muda para|vai para|go to)\b"),
     ("pin", r"\b(pin|pin this|marca|marcar|fixa)\b"),
+    ("quick_cal", r"\b(quick calibration|calibracao rapida|calibração rápida)\b"),
     ("recenter", r"\b(recenter|recentra|recentrar|centra|centrar)\b"),
     ("recalibrate", r"\b(recalibrate|recalibra|recalibrar|calibra|calibrar)\b"),
 ]
@@ -62,6 +63,7 @@ QUICK = [
     ("focus", r"(?:focus|foca)"),
     ("pin", r"(?:pin|marca)"),
     ("send", r"(?:send|envia|enter|return)"),
+    ("quick_cal", r"(?:quick calibration|calibracao rapida|calibração rápida)"),
     ("recenter", r"(?:recenter|recentra|recentrar)"),
     ("recalibrate", r"(?:recalibrate|recalibra|recalibrar)"),
 ]
@@ -467,6 +469,9 @@ class VoiceController:
             else:
                 self.st.ui_queue.put(("recenter", None))
                 result = "recentering"
+        elif action == "quick_cal":
+            self.st.ui_queue.put(("calibrate", "quick"))
+            result = "quick calibration"
         elif action == "recalibrate":
             self.st.ui_queue.put(("calibrate", "all"))
             result = "recalibrating"

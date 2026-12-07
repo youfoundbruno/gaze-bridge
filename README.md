@@ -209,6 +209,13 @@ hidden while you calibrate.
 - **It learns from your clicks.** When you click near where it thinks you're looking,
   it adds that click as a calibration sample and refits. Turn this off with
   `--no-click-calibration`.
+- **Sitting differently?** If you stay well away from your usual spot for about half a
+  minute, a pill at the top offers a quick calibration: keep looking at it and 5 dots
+  (about 10 seconds) teach it this position too. It's remembered next to the first one, up
+  to 4 per screen. Ignore it and it won't come back for half an hour. You can also start it
+  from the menu (Calibration) or say "quick calibration".
+- **Start Over** (menu, Calibration) erases everything it learned about your eyes and
+  calibrates from scratch.
 - **`recenter`** shows one dot on the screen you're looking at and corrects that
   screen's offset in about 2 seconds. Use it
   after you change how you're sitting.

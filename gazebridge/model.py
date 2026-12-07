@@ -282,8 +282,16 @@ def head_shift(x, spot):
 def head_offset(x, ref) -> float:
     """cm between your head and the calibrated spot. Sideways and up or down shift the gaze
     point directly; closer or farther only scales it, so that counts half."""
-    dx, dy, dz = np.asarray(x)[[32, 33, 34]] * 10 - ref["t"]
+    return head_offset_cm(np.asarray(x)[[32, 33, 34]] * 10, ref["t"])
+
+
+def head_offset_cm(a, b) -> float:
+    dx, dy, dz = np.asarray(a) - b
     return float(math.sqrt(dx * dx + dy * dy + dz * dz / 4))
+
+
+SAME_SPOT_CM = 5.0
+MAX_SPOTS = 4                          # per screen; the oldest makes room
 
 
 class ScreenClassifier:
@@ -294,6 +302,7 @@ class ScreenClassifier:
         self.ids, self.centroids, self.scale = [], None, None
         self.switch_ratio = switch_ratio
         self.current = None
+        self.moves = np.zeros((1, len(HEAD_IDX)))      # how the head differs at each learned position
 
     def fit(self, X, D):
         X, D = np.asarray(X, float)[:, HEAD_IDX], np.asarray(D)
@@ -304,8 +313,9 @@ class ScreenClassifier:
         return self
 
     def distances(self, x):
-        h = (np.asarray(x, float)[HEAD_IDX] - self.centroids) / self.scale
-        return np.sqrt((h ** 2).sum(1))
+        h = (np.asarray(x, float)[HEAD_IDX] - self.moves[:, None] - self.centroids) / self.scale
+        dist = np.sqrt((h ** 2).sum(2))                # learned position x screen
+        return dist[dist.min(1).argmin()]
 
     def margin(self, x) -> float:
         """best distance / second-best distance: near 0 = clearly one screen, near 1 = in between."""
@@ -334,6 +344,21 @@ class ScreenModel:
         self.model = GazeModel(alpha)
         self.error = None
         self.spot = None         # (head position, pt per cm) when calibrated from one spot
+        self.ref = None          # head position and angle of the full calibration
+        self.spots = []          # positions learned later, see MultiScreenModel.learn_spots
+
+    def at(self, x):
+        """(slope, offset) that corrects a prediction for where your head is: the learned
+        positions, blended by how near they are."""
+        if not self.spots:
+            return np.ones(2), np.zeros(2)
+        spots = list(self.spots)
+        if min(head_offset_cm(s["t"], self.ref["t"]) for s in spots) > SAME_SPOT_CM:
+            spots.append(dict(t=self.ref["t"], a=np.ones(2), b=np.zeros(2)))
+        d2 = np.array([head_offset(x, s) ** 2 for s in spots])
+        w = np.exp(-(d2 - d2.min()) / SAME_SPOT_CM ** 2)
+        w /= w.sum()
+        return sum(k * s["a"] for k, s in zip(w, spots)), sum(k * s["b"] for k, s in zip(w, spots))
 
     def fit(self, X, Y, w=None):
         X = np.asarray(X)
@@ -342,6 +367,11 @@ class ScreenModel:
 
     def predict(self, x):
         x = np.asarray(x)
+        a, b = self.at(x)
+        return a * self.plain(x) + b
+
+    def plain(self, x):
+        """The full calibration's answer, without the positions learned later."""
         return self.model.predict(x[self.idx]) + head_shift(x, self.spot)
 
 
@@ -393,7 +423,13 @@ class MultiScreenModel:
             else:
                 sm = ScreenModel(old[d].idx, old[d].alpha, d)
                 sm.error, sm.subset, sm.spot = old[d].error, getattr(old[d], "subset", "?"), old[d].spot
-            sm.fit(X[m], Y[m], w[m])
+            Yd = Y[m].astype(float)
+            if d in old and old[d].spots:         # clicks made from a learned position
+                sm.spots, sm.ref = old[d].spots, old[d].ref
+                for i in np.flatnonzero(G[m] < 0):
+                    a, b = sm.at(X[m][i])
+                    Yd[i] = (Yd[i] - b) / a
+            sm.fit(X[m], Yd, w[m])
             if d in old and not choose:
                 sm.model.bias = old[d].model.bias.copy()
             self.screens[d] = sm
@@ -404,6 +440,8 @@ class MultiScreenModel:
                                       yaw=float(np.degrees(np.median(X[D == d][:, 4]))),
                                       pitch=float(np.degrees(np.median(X[D == d][:, 5]))))
                          for d in self.screens}
+        for d, sm in self.screens.items():
+            sm.ref = self.head_ref[int(d)]
         if clean and len(self.screens) > 1:
             # Drop calibration dots recorded before the head had turned to that screen
             # (head pose says "other screen"), then fit again without them.
@@ -420,6 +458,36 @@ class MultiScreenModel:
         self.dropped_dots = getattr(self, "dropped_dots", []) if not clean else []
         return self
 
+    def learn_spots(self, X, Y, D, S):
+        """Quick calibrations from other head positions (S: which one each sample is from).
+        Each adds a small stretch and shift for that position; the full calibration stays."""
+        X, Y, D, S = (np.asarray(a) for a in (X, Y, D, S))
+        moves = [np.zeros(len(HEAD_IDX))]
+        for d, sm in self.screens.items():
+            sm.spots = []
+            for k in sorted(set(S[D == d].tolist()) - {0}):
+                m = (D == d) & (S == k)
+                if m.sum() < 15:
+                    continue
+                P = np.array([sm.plain(x) for x in X[m]])
+                c = Y[m].mean(0)
+                u, r = (P - c) / 300, Y[m] - P
+                um, rm = u.mean(0), r.mean(0)
+                k1 = ((u - um) * (r - rm)).sum(0) / (((u - um) ** 2).sum(0) + 0.1 * len(u))
+                a = np.clip(1 + k1 / 300, 0.6, 1.6)
+                sm.spots.append(dict(t=np.median(X[m][:, [32, 33, 34]], axis=0) * 10, a=a,
+                                     b=Y[m].mean(0) - a * P.mean(0),
+                                     yaw=float(np.degrees(np.median(X[m][:, 4])))))
+                moves.append(np.median(X[m][:, HEAD_IDX], axis=0) - self.classifier.centroids[self.classifier.ids.index(d)])
+        self.classifier.moves = np.array(moves)
+
+    def near(self, x, screen):
+        """The calibrated or learned head position closest to yours, or None."""
+        sm = self.screens.get(screen)
+        if sm is None or sm.ref is None:
+            return None
+        return min([sm.ref, *sm.spots], key=lambda s: head_offset(x, s))
+
     def predict(self, x, sticky=True):
         d = self.classifier.classify(x, sticky)
         self.last_screen = d
@@ -427,8 +495,8 @@ class MultiScreenModel:
 
     def head_outside(self, x, screen=None, margin=0.6):
         """How far (in cm) the head is from where this screen was calibrated; 0 if near enough."""
-        ref = getattr(self, "head_ref", {}).get(screen)
-        if ref is not None and self.screens[screen].subset.startswith("one spot"):
+        ref = self.near(x, screen)
+        if ref is not None and (self.screens[screen].subset.startswith("one spot") or ref is not self.screens[screen].ref):
             return max(0.0, head_offset(x, ref) - 4)
         if getattr(self, "head_lo", None) is None:
             return 0.0
@@ -439,7 +507,7 @@ class MultiScreenModel:
     def set_bias(self, d, target, x):
         sm = self.screens[d]
         sm.model.bias = np.zeros(2)
-        sm.model.bias = np.asarray(target, float) - sm.predict(x)
+        sm.model.bias = (np.asarray(target, float) - sm.predict(x)) / sm.at(x)[0]
 
     def errors(self):
         return {d: (round(float(s.error), 1), s.subset, s.alpha) for d, s in self.screens.items()}

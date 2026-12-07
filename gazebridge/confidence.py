@@ -22,8 +22,9 @@ class Confidence:
         self.level = "none"
         self.reason = ""
         self.hint = None
-        self._bad_since = None
-        self._hint_at = 0.0
+        self.away_since = None
+        self._hint_at = self._seen = 0.0
+        self.quiet_until = 0.0
 
     def update(self, model, vec, raw_point, screen, head_out_cm, face=True):
         if not face or model is None or not model.ready or screen not in model.screens:
@@ -35,7 +36,7 @@ class Confidence:
 
         err = model.screens[screen].error
         err = 300.0 if err is None or not np.isfinite(err) else float(err)
-        ref = getattr(model, "head_ref", {}).get(screen)
+        ref = model.near(vec, screen)
         yaw_off = abs(math.degrees(vec[4]) - ref["yaw"]) if ref else 0.0
         penalty = 1 + head_out_cm / 4 + max(0.0, yaw_off - 12) / 10
         r = self.scale * err * penalty + 0.7 * spread
@@ -64,8 +65,11 @@ class Confidence:
         """Ask you back to about where you calibrated, without nagging: only when you're
         well away for a few seconds, for a few seconds, and at most once a minute."""
         now = time.time()
+        if now - self._seen > 2:         # you were gone: start over
+            self.away_since, self.hint = None, None
+        self._seen = now
         if not self.guidance or ref is None:
-            self._bad_since, self.hint = None, None
+            self.away_since, self.hint = None, None
             return
         dz = vec[34] * 10 - ref["t"][2]  # negative: farther from the camera
         ease = 0.7 if self.hint else 1.0 # once shown, come clearly back to clear it
@@ -75,12 +79,14 @@ class Confidence:
         elif head_offset(vec, ref) > 9 * ease:
             away = "usual"
         if not away:
-            self._bad_since, self.hint = None, None
+            self.away_since, self.hint = None, None
             return
-        self._bad_since = self._bad_since or now
-        if self.hint:
+        self.away_since = self.away_since or now
+        if now < self.quiet_until:
+            self.hint = None
+        elif self.hint:
             self.hint = away if now - self._hint_at < self.SHOW_S else None
-        elif now - self._bad_since > self.AWAY_S and now - self._hint_at > self.QUIET_S:
+        elif now - self.away_since > self.AWAY_S and now - self._hint_at > self.QUIET_S:
             self.hint, self._hint_at = away, now
 
     def to_json(self):

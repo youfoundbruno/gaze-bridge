@@ -32,7 +32,8 @@ import numpy as np
 from . import ai, macos, permissions
 from .confidence import Confidence
 from .hands import PhoneGlance
-from .model import FixationDetector, HeadPointer, HeadRefine, MultiScreenModel, OneEuro, features
+from .model import (MAX_SPOTS, SAME_SPOT_CM, FixationDetector, HeadPointer, HeadRefine, MultiScreenModel,
+                    OneEuro, features, head_offset_cm)
 
 HOME = Path(os.environ.get("GAZE_BRIDGE_HOME", Path.home() / ".gaze-bridge"))
 CROPS = HOME / "crops"
@@ -105,6 +106,7 @@ class State:
         self.calib_Y: list = []
         self.calib_G: list = []        # dot index, for leave-one-out error
         self.calib_D: list = []        # display id of each sample
+        self.calib_S: list = []        # 0 = full calibration, 1.. = quick ones from other head positions
         self.click_X: collections.deque = collections.deque(maxlen=60)   # implicit samples
         self.click_Y: collections.deque = collections.deque(maxlen=60)
         self.click_D: collections.deque = collections.deque(maxlen=60)
@@ -185,11 +187,13 @@ class State:
             else:   # older file: work out each dot's display from its position
                 self.calib_D = [(macos.display_at(*y, self.displays) or self.displays[0])["id"]
                                 for y in self.calib_Y]
+            self.calib_S = list(d["S"]) if "S" in d else [0] * len(self.calib_X)
             self.click_X.clear(); self.click_Y.clear(); self.click_D.clear()
             self.refit(log_it=False)
             for row in d["biases"] if "biases" in d else []:
                 if int(row[0]) in self.model.screens:
                     self.model.screens[int(row[0])].model.bias = np.array(row[1:3])
+            self.learn_spots()
             log(f"loaded calibration ({len(self.calib_X)} samples) from {CALIB_FILE}")
             self.log_quality()
         except Exception as e:
@@ -199,7 +203,7 @@ class State:
         HOME.mkdir(parents=True, exist_ok=True)
         biases = [[d, *sm.model.bias] for d, sm in self.model.screens.items()]
         np.savez(CALIB_FILE, X=np.array(self.calib_X), Y=np.array(self.calib_Y),
-                 G=np.array(self.calib_G), D=np.array(self.calib_D), biases=np.array(biases))
+                 G=np.array(self.calib_G), D=np.array(self.calib_D), S=np.array(self.calib_S), biases=np.array(biases))
 
     def log_quality(self):
         names = {d["id"]: ("MacBook" if d["main"] else f"display {d['id']}") for d in self.displays}
@@ -211,25 +215,62 @@ class State:
             X, D = np.array(self.calib_X), np.array(self.calib_D)
             log(f"  head pose picks the right screen {self.model.screen_accuracy(X, D) * 100:.0f}% of the time")
 
+    def erase_calibration(self):
+        """Everything it learned about your eyes, on disk too."""
+        with self.lock:
+            CALIB_FILE.unlink(missing_ok=True)
+            self.calib_X, self.calib_Y, self.calib_G, self.calib_D, self.calib_S = [], [], [], [], []
+            self.click_X.clear(); self.click_Y.clear(); self.click_D.clear()
+            self.model = MultiScreenModel()
+            self.conf.level, self.conf.radius, self.conf.hint, self.conf.away_since = "none", None, None, None
+            self.gaze = None
+        log("calibration erased")
+
+    def learn_spots(self):
+        with self.lock:
+            if self.model.ready:
+                self.model.learn_spots(self.calib_X, self.calib_Y, self.calib_D, self.calib_S)
+
+    def add_spot(self, n0):
+        """Keep the samples from n0 on as a new head position for their screen. It replaces
+        one from about the same place, or the oldest when there are too many."""
+        with self.lock:
+            X, D, S = np.array(self.calib_X), np.array(self.calib_D), np.array(self.calib_S)
+            where = lambda m: np.median(X[m][:, [32, 33, 34]], axis=0) * 10
+            mine = np.arange(len(X)) >= n0
+            old = sorted(set(S[(D == D[-1]) & ~mine].tolist()) - {0})
+            drop = {k for k in old if head_offset_cm(where(S == k), where(mine)) < SAME_SPOT_CM}
+            old = [k for k in old if k not in drop]
+            drop |= set(old[:max(0, len(old) - MAX_SPOTS + 1)])
+            S[mine] = max(S[~mine].tolist() + [0]) + 1
+            keep = [i for i in range(len(X)) if S[i] not in drop]
+            self.calib_S = S.tolist()
+            for name in ("calib_X", "calib_Y", "calib_G", "calib_D", "calib_S"):
+                v = getattr(self, name)
+                setattr(self, name, [v[i] for i in keep])
+        self.learn_spots()
+
     def refit(self, log_it=True):
         with self.lock:
-            if len(self.calib_X) < 20:
+            full = [i for i, s in enumerate(self.calib_S) if s == 0]
+            if len(full) < 20:
                 return False
-            X = list(self.calib_X) + list(self.click_X)
-            Y = list(self.calib_Y) + list(self.click_Y)
-            G = list(self.calib_G) + [-1] * len(self.click_X)
-            D = list(self.calib_D) + list(self.click_D)
-            w = [1.0] * len(self.calib_X) + [3.0] * len(self.click_X)
+            X = [self.calib_X[i] for i in full] + list(self.click_X)
+            Y = [self.calib_Y[i] for i in full] + list(self.click_Y)
+            G = [self.calib_G[i] for i in full] + [-1] * len(self.click_X)
+            D = [self.calib_D[i] for i in full] + list(self.click_D)
+            w = [1.0] * len(full) + [3.0] * len(self.click_X)
             # Full feature search only on a fresh calibration; click refits reuse it.
             self.model.pt_per_cm = {d["id"]: d["pt_per_cm"] for d in self.displays}
             self.model.fit(X, Y, G, D, w, choose=not self.click_X)
             try:
-                self.phone.fit(self.calib_X, self.calib_Y)
+                self.phone.fit(X[:len(full)], Y[:len(full)])
             except Exception:
                 pass
             if self.click_X:
                 for sm in self.model.screens.values():
                     sm.model.bias = np.zeros(2)
+                self.model.learn_spots(self.calib_X, self.calib_Y, self.calib_D, self.calib_S)
             if log_it:
                 log(f"model refit: {len(self.calib_X)} calibration + {len(self.click_X)} click samples")
             return True
@@ -435,12 +476,17 @@ def camera_loop(st: State, cap):
                     st.calib_Y.append(col[1])
                     st.calib_G.append(col[0])
                     st.calib_D.append(col[2])
+                    st.calib_S.append(0)
             if st.model.ready or st.headptr is not None:
-                if st.model.ready:
-                    with st.lock:
-                        p, st.screen = st.model.predict(s.vec)
-                        st.head_out = st.model.head_outside(s.vec, st.screen)
-                else:                       # head mode works without calibration (main screen only)
+                with st.lock:
+                    model = st.model
+                    ready = model.ready
+                    if ready:
+                        p, st.screen = model.predict(s.vec)
+                        st.head_out = model.head_outside(s.vec, st.screen)
+                if not ready and st.headptr is None:
+                    continue
+                if not ready:                       # head mode works without calibration (main screen only)
                     p, st.screen = None, st.displays[0]["id"]
                 disp = [d for d in st.displays if d["id"] == st.screen] or st.displays
                 if st.headptr is not None:
@@ -450,7 +496,7 @@ def camera_loop(st: State, cap):
                 else:
                     p = macos.clamp_to_displays(p[0], p[1], disp)
                     st.raw_gaze = p
-                    st.conf.update(st.model, s.vec, p, st.screen, st.head_out)
+                    st.conf.update(model, s.vec, p, st.screen, st.head_out)
                     g = st.filter(p, now)
                     if st.refine is not None:
                         g = st.refine.update(g, s.yaw, s.pitch)
@@ -478,7 +524,8 @@ def camera_loop(st: State, cap):
             if down and not was_down and len(st.recent_samples) >= 3 and st.model.ready:
                 mx, my = macos.mouse_location()
                 vec = np.mean([x.vec for x in list(st.recent_samples)[-4:]], axis=0)
-                pred, _ = st.model.predict(vec, sticky=False)
+                with st.lock:
+                    pred = st.model.predict(vec, sticky=False)[0] if st.model.ready else (1e9, 1e9)
                 cd = macos.display_at(mx, my, st.displays)
                 if cd and np.hypot(pred[0] - mx, pred[1] - my) < st.args.click_radius:
                     with st.lock:
@@ -1073,6 +1120,7 @@ class UI:
         if self._cfg.get("desk") and not st.stopped:
             self.desk.toggle(True, d=N.active_display(st))
         self.onboarding = None
+        self._offer, self._offer_next = None, 0.0
         self._icon_t = 0.0
         self.root.after(16, self.tick)
 
@@ -1139,7 +1187,7 @@ class UI:
         name = name or ""
         if name in ("phone", "phone_mirror") and not st.args.phone_glance:
             return
-        if st.stopped and name in ("camera", "desk", "pause", "recenter", "recalibrate"):
+        if st.stopped and name in ("camera", "desk", "pause", "recenter", "recalibrate", "quick_cal", "erase_cal"):
             return self.show_hud({"kind": "camera_off"})
         if name == "glow" and self.glow:
             self.glow.toggle()
@@ -1234,6 +1282,13 @@ class UI:
                 self.start_calibration("recenter")
         elif name == "recalibrate":
             self.start_calibration("all")
+        elif name == "erase_cal":
+            if self.calib is not None:
+                return
+            st.erase_calibration()
+            self.start_calibration("all")
+        elif name == "quick_cal":
+            self.start_calibration("quick")
         elif name == "gestures":
             if HANDS is None:
                 return self.show_hud({"kind": "no_hands"})
@@ -1598,6 +1653,7 @@ class UI:
             self.overlay.geometry("+-10000+-10000")
 
         self.pill.tick()
+        self._tick_offer(hide)
         if self.guide_key and self.guide.visible and self.st.screen != self.guide_disp:
             key, self.guide_key = self.guide_key, None     # follow you to the screen you look at
             self.show_guide(key)
@@ -1630,6 +1686,47 @@ class UI:
                 self.menu.set_icon(state)
         self.root.after(16, self.tick)
 
+    OFFER_AFTER, OFFER_S, OFFER_EVERY, LOOK_S = 30.0, 9.0, 1800.0, 1.5
+
+    def _tick_offer(self, hide):
+        """You've been sitting somewhere new for a while: offer to learn it. Looking at the
+        offer is enough to start; looking away lets it go, and it won't be back for long."""
+        st, now = self.st, time.time()
+        busy = hide or self.listening or not st.face or not st.model.ready or st.headptr is not None \
+            or (self.onboarding is not None and self.onboarding.win.isVisible())
+        o = self._offer
+        if o is None:
+            away = st.conf.away_since
+            if busy or not away or now - away < self.OFFER_AFTER or now < self._offer_next or self.guide.visible \
+                    or not st.conf.guidance:
+                return
+            d = self.N.active_display(st)
+            if self._looks_at_top(d):             # reading there: don't start by accident
+                return
+            self._offer_next = now + self.OFFER_EVERY
+            st.conf.quiet_until = now + self.OFFER_EVERY / 3
+            self._offer = dict(d=d, until=now + self.OFFER_S, t=now, look=0.0)
+            self.guide.show(d, "figure.seated.side.right", "#0a84ff", self.N.T("offer"), self.N.T("offer_sub"), "meter")
+            return
+        looking = self._looks_at_top(o["d"])
+        o["look"] = max(0.0, o["look"] + (now - o["t"]) * (1 if looking else -2))
+        o["t"] = now
+        self.guide.set_level(o["look"] / self.LOOK_S / 18)
+        if busy or (now > o["until"] and not looking):
+            self._end_offer()
+        elif o["look"] >= self.LOOK_S:
+            self.start_calibration("quick")
+
+    def _end_offer(self):
+        if self._offer:
+            self._offer = None
+            self.guide.hide()
+
+    def _looks_at_top(self, d):
+        """Looking at the pill, give or take: from a new position the gaze is a bit off."""
+        g = self.st.gaze
+        return bool(g) and self.st.screen == d["id"] and abs(g[0] - d["x"] - d["w"] / 2) < 330 and g[1] - d["y"] < 190
+
     def _tick_coach(self):
         """Hand guide: visible while gestures/wand/writing are on and a hand was seen
         in the last few seconds (or when one is needed but missing)."""
@@ -1653,9 +1750,17 @@ class UI:
         if not st.eyes_on:
             return self.show_hud({"kind": "eyes_off"})
         st.displays = macos.displays()
+        self._end_offer()
         self.show_guide(None)
         self.pill.hide()
-        if which == "recenter":
+        if which == "quick" and st.screen not in st.model.screens:
+            which = "all"                         # nothing to add to yet
+        if which == "quick":
+            d = self.N.active_display(st)
+            first = max([int(g) for g in st.calib_G] + [0]) + 1
+            grid = [(0.5, 0.5), (0.12, 0.14), (0.88, 0.86), (0.88, 0.14), (0.12, 0.86)]
+            points = [(first + i, d, (d["x"] + fx * d["w"], d["y"] + fy * d["h"])) for i, (fx, fy) in enumerate(grid)]
+        elif which == "recenter":
             d = self.N.active_display(st)
             points = [(0, d, (d["x"] + d["w"] / 2, d["y"] + d["h"] / 2))]
         else:
@@ -1669,11 +1774,11 @@ class UI:
                 points += [(len(points) + i, d, (d["x"] + fx * d["w"], d["y"] + fy * d["h"]))
                            for i, (fx, fy) in enumerate(grid)]
             with st.lock:
-                st.calib_X, st.calib_Y, st.calib_G, st.calib_D = [], [], [], []
+                st.calib_X, st.calib_Y, st.calib_G, st.calib_D, st.calib_S = [], [], [], [], []
                 st.click_X.clear()
                 st.click_Y.clear()
                 st.click_D.clear()
-        self.calib = dict(mode=which, points=points, i=-1, disp=None)
+        self.calib = dict(mode=which, points=points, i=-1, disp=None, n0=len(st.calib_X))
         log(f"calibration: {len(points)} dots")
         self._calib_intro()
 
@@ -1684,6 +1789,9 @@ class UI:
         if self.calib["mode"] == "recenter":
             self.calscreen.message(d, T("cal_recenter"), "")
             delay = 1400
+        elif self.calib["mode"] == "quick":
+            self.calscreen.message(d, T("quick_title"), T("quick_intro"))
+            delay = 1800
         else:
             self.calscreen.message(d, T("cal_title"), T("cal_intro") + "\n" + T("cal_intro2"))
             delay = 3800
@@ -1748,17 +1856,23 @@ class UI:
                 self.show_hud({"kind": "done", "text": self.N.T("m_recenter")})
             return
         with st.lock:
-            n = len(st.calib_X)
+            n = len(st.calib_X) - c["n0"] * (c["mode"] == "quick")
         if n < 30:
             log(f"calibration failed: only {n} usable samples (is your face visible and lit?)")
             self.show_hud({"kind": "cal_failed"})
             st.load()
             return
-        st.refit()
+        if c["mode"] == "quick":
+            st.add_spot(c["n0"])
+        else:
+            st.refit()
         st.filter = OneEuro(st.args.min_cutoff, st.args.beta)
         if st.refine:
             st.refine.reset()
         st.save()
+        if c["mode"] == "quick":
+            log(f"quick calibration: {len(st.model.screens[c['disp']].spots)} extra head position(s) on display {c['disp']}")
+            return self.show_hud({"kind": "cal_done"})
         log(f"calibrated with {n} samples:")
         st.log_quality()
         self.show_hud({"kind": "cal_done"})
