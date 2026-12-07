@@ -66,6 +66,12 @@ def away() -> bool:
     return bool(Quartz.CGDisplayIsAsleep(Quartz.CGMainDisplayID()))
 
 
+def input_age() -> float:
+    """Seconds since the keyboard, mouse or trackpad was last used (not our own clicks)."""
+    return Quartz.CGEventSourceSecondsSinceLastEventType(Quartz.kCGEventSourceStateHIDSystemState,
+                                                         Quartz.kCGAnyInputEventType)
+
+
 def tidy(folder, days: float):
     """Delete our screenshots older than this."""
     for p in Path(folder).glob("*.png"):

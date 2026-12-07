@@ -23,6 +23,10 @@ class Confidence:
         self.reason = ""
         self.hint = None
         self.away_since = None
+        self.moving = False              # walking, or changing position right now
+        self.still_since = None          # in one place since then
+        self.far_off = False             # somewhere else entirely: standing, another chair
+        self._head = collections.deque()
         self._hint_at = self._seen = 0.0
         self.quiet_until = 0.0
 
@@ -53,6 +57,9 @@ class Confidence:
             level = "window"
         else:
             level = "screen" if margin < 0.8 else "none"
+        if level == "element" and ref and (head_offset(vec, ref) > self.FAR_OFF_CM
+                                           or abs(vec[34] * 10 - ref["t"][2]) > self.DEPTH_CM):
+            level = "window"             # standing, much closer or farther: steady, but not yet exact
         self.level = level
         self.reason = (f"±{self.radius:.0f} pt (calibration {err:.0f} pt, head offset {head_out_cm:.0f} cm, "
                        f"{yaw_off:.0f}° off-axis, jitter {spread:.0f} pt)")
@@ -60,29 +67,48 @@ class Confidence:
         return level
 
     AWAY_S, SHOW_S, QUIET_S = 3.0, 6.0, 60.0
+    MOVING_CM, FAR_OFF_CM, DEPTH_CM = 2.5, 18.0, 12.0
+
+    def _movement(self, vec, now):
+        """Moving: the head hasn't stayed in one place over the last 3 seconds. Nodding or
+        looking around hardly counts; walking, also on a treadmill, does."""
+        if now - self._seen > 2:
+            self._head.clear()
+            self.moving, self.still_since = False, None
+        self._head.append((now, *(vec[[32, 33, 34]] * (10, 10, 5))))     # the distance is less exact: half
+        while now - self._head[0][0] > 3:
+            self._head.popleft()
+        if now - self._head[0][0] < 1.5:
+            return
+        sway = float(np.sqrt(np.array(self._head)[:, 1:].var(0).sum()))
+        self.moving = sway > self.MOVING_CM * (0.7 if self.moving else 1)
+        self.still_since = None if self.moving else self.still_since or now
 
     def _guide(self, vec, screen, ref, head_out_cm):
         """Ask you back to about where you calibrated, without nagging: only when you're
         well away for a few seconds, for a few seconds, and at most once a minute."""
         now = time.time()
+        self._movement(vec, now)
         if now - self._seen > 2:         # you were gone: start over
             self.away_since, self.hint = None, None
         self._seen = now
         if not self.guidance or ref is None:
-            self.away_since, self.hint = None, None
+            self.away_since, self.hint, self.far_off = None, None, False
             return
         dz = vec[34] * 10 - ref["t"][2]  # negative: farther from the camera
         ease = 0.7 if self.hint else 1.0 # once shown, come clearly back to clear it
         away = None
-        if abs(dz) > 12 * ease:
+        if abs(dz) > self.DEPTH_CM * ease:
             away = "closer" if dz < 0 else "back"
         elif head_offset(vec, ref) > 9 * ease:
             away = "usual"
+        self.far_off = head_offset(vec, ref) > self.FAR_OFF_CM * ease
         if not away:
             self.away_since, self.hint = None, None
             return
         self.away_since = self.away_since or now
-        if now < self.quiet_until:
+        # moving: no use asking; somewhere else on purpose: a quick calibration is offered instead
+        if now < self.quiet_until or self.moving or self.far_off:
             self.hint = None
         elif self.hint:
             self.hint = away if now - self._hint_at < self.SHOW_S else None

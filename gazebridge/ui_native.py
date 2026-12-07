@@ -134,11 +134,23 @@ S = {
         m_following="Following your gaze", m_paused="Paused", m_screen="Screen", m_precision="Precision",
         lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
         m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command",
-        m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Position Hints", m_cursor="Pointer Follows Gaze",
+        m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Show Hints", m_cursor="Pointer Follows Gaze",
         m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…", m_quick="Quick Calibration", m_cal="Calibration",
         m_over="Start Over", m_erase="Erase All Calibration and Begin Again",
         quick_title="Quick calibration", quick_intro="Stay as you are and look at 5 dots.   Esc cancels.",
-        offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration",
+        covered="The camera sees only black", covered_sub="Open its cover, or turn on a light",
+        dark="It's too dark", dark_sub="Turn on a light in front of you",
+        backlit="Too much light behind you", backlit_sub="Close the curtain, or turn away from the window",
+        glare="Your glasses reflect the light", glare_sub="Tilt the screen a little, or move the lamp",
+        unclear="Your eyes are hard to see", unclear_sub="Add light on your face, or wipe the camera",
+        far="You're far from the camera", far_sub="Come closer, so it can see your eyes",
+        too_high="Your head is out of the picture", too_high_sub="Tilt the screen back, or sit lower",
+        edge="You're half out of the picture", edge_sub="Move to the middle, in front of the camera",
+        unseen="I can't see you", unseen_sub="Tilt the screen, or turn the camera to your face",
+        slow="Tracking is slow", slow_sub="Close a heavy app, or add some light",
+        moving="You're moving", moving_sub="Stand or sit still for a moment to be precise",
+        cal_soon="Calibration starts in a moment.   Esc cancels.",
+        offer_far="New position?", offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration",
         m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
         m_turn_off="Turn Off Camera", m_turn_on="Turn On Camera", m_off="Camera off — nothing is running",
         camera_off="Camera off", camera_off_sub="Gaze Bridge is idle. Turn it back on from the menu bar",
@@ -237,11 +249,23 @@ S = {
         m_following="A seguir o olhar", m_paused="Em pausa", m_screen="Ecrã", m_precision="Precisão",
         lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
         m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando",
-        m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Dicas de posição", m_cursor="Ponteiro segue o olhar",
+        m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Mostrar dicas", m_cursor="Ponteiro segue o olhar",
         m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…", m_quick="Calibração rápida", m_cal="Calibração",
         m_over="Começar do zero", m_erase="Apagar toda a calibração e recomeçar",
         quick_title="Calibração rápida", quick_intro="Fique como está e olhe para 5 pontos.   Esc cancela.",
-        offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida",
+        covered="A câmara só vê preto", covered_sub="Abra a tampa ou acenda uma luz",
+        dark="Está demasiado escuro", dark_sub="Acenda uma luz à sua frente",
+        backlit="Há demasiada luz atrás de si", backlit_sub="Feche a cortina ou vire-se da janela",
+        glare="Os óculos refletem a luz", glare_sub="Incline um pouco o ecrã ou mova o candeeiro",
+        unclear="Os olhos veem-se mal", unclear_sub="Ilumine a cara ou limpe a câmara",
+        far="Está longe da câmara", far_sub="Aproxime-se, para ela ver os olhos",
+        too_high="A cabeça está fora da imagem", too_high_sub="Incline o ecrã para trás ou sente-se mais baixo",
+        edge="Está meio fora da imagem", edge_sub="Fique ao centro, em frente à câmara",
+        unseen="Não consigo ver a sua cara", unseen_sub="Incline o ecrã ou vire a câmara para si",
+        slow="O seguimento está lento", slow_sub="Feche uma app pesada ou dê mais luz",
+        moving="Está em movimento", moving_sub="Pare um momento para ser preciso",
+        cal_soon="A calibração começa já a seguir.   Esc cancela.",
+        offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
         m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — nada a correr",
         camera_off="Câmara desligada", camera_off_sub="O Gaze Bridge está parado. Ligue-o de novo na barra de menus",
@@ -1315,7 +1339,6 @@ class MenuBar:
         self.eyes = mode(T("m_eyes"), "eye.fill", "switchEyes:")
         self.i_glow = add(T("m_glow"), "toggleGlow:", icon="sparkles", indent=1)
         self.i_follow = add(T("m_follow"), "toggleFollow:", icon="circle.dotted.circle", indent=2)
-        self.i_hints = add(T("m_hints"), "toggleHints:", icon="figure.seated.side", indent=1)
         self.i_cal = add(T("m_cal"), icon="circle.grid.3x3", indent=1)
         cal = submenu(self.i_cal)
         for key, action, icon in (("m_recenter", "recenter:", "scope"), ("m_quick", "quickCal:", "circle.grid.2x2"),
@@ -1354,6 +1377,7 @@ class MenuBar:
         self.cam_menu = submenu(self.i_cam_pick)
         self.i_mic_pick = add(T("m_mic_pick"), icon="mic")
         self.mic_menu = submenu(self.i_mic_pick)
+        self.i_hints = add(T("m_hints"), "toggleHints:", icon="lightbulb")
 
         # ---- not proven yet
         x = submenu(add(T("m_lab"), icon="flask"))
@@ -1397,7 +1421,7 @@ class MenuBar:
         self.eyes.set(e)
         self.hands.set(h)
         show = lambda on, *items: [it.setHidden_(not on) for it in items]
-        show(e and not off, self.detail, self.i_glow, self.i_hints, self.i_cal)
+        show(e and not off, self.detail, self.i_glow, self.i_cal)
         show(e and not off and s["glow"], self.i_follow)
         show(h and not off, self.i_coach, self.i_guide)
         show(e, self.i_tap)

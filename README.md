@@ -150,7 +150,14 @@ claim:
   wrong click.
 - **Head hints:** if you sit well away from where you calibrated (about 12 cm closer or
   farther, or 9 cm to a side) for a few seconds, an orange hint asks you back. It shows
-  for a few seconds, at most about once a minute. Turn it off in the menu or with `--no-guidance`.
+  for a few seconds, at most about once a minute. Turn all hints off in the menu
+  (**Show Hints**) or with `--no-guidance`.
+- **Something in the way?** Twice a second it checks whether the camera can see you well, and
+  says what's wrong and how to fix it: too dark, too much light behind you, glasses that
+  reflect, eyes hard to see, too far, half out of the picture, not in view while you type,
+  camera covered, tracking too slow, or walking around. A hint shows for a few seconds, at most
+  every 15 minutes for the same thing. The menu keeps saying it for as long as it's true.
+  It also tells you before a calibration starts. All on your Mac; no picture is kept.
 - **No jumping:** an element stays selected for at least 2 seconds. While you hold a voice
   key, the selection and glow freeze, and what's highlighted when you press is exactly
   what your AI or the command acts on.
@@ -208,10 +215,13 @@ hidden while you calibrate.
 - **It learns from your clicks.** When you click near where it thinks you're looking,
   it adds that click as a calibration sample and refits. Turn this off with
   `--no-click-calibration`.
-- **Sitting differently?** If you stay well away from your usual spot for about half a
-  minute, a pill at the top offers a quick calibration: keep looking at it and 5 dots
+- **Sitting differently, or standing?** If you stay well away from your usual spot for about
+  half a minute, or about 10 seconds when it's somewhere else altogether (you stood up, another
+  chair), a pill at the top offers a quick calibration: keep looking at it and 5 dots
   (about 10 seconds) teach it this position too. It's remembered next to the first one, up
-  to 4 per screen. Ignore it and it won't come back for half an hour. You can also start it
+  to 4 per screen. Back in a learned position, there's nothing to do.
+  Ignore the offer and it won't come back for that position for half an hour. Until a position
+  is learned, it selects windows there, not single elements. It never asks while you're moving. You can also start it
   from the menu (Calibration) or say "quick calibration".
 - **Start Over** (menu, Calibration) erases everything it learned about your eyes and
   calibrates from scratch.
@@ -223,7 +233,7 @@ hidden while you calibrate.
 
 ## The menu bar app
 
-Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk to …** picks your AI. **Eye Control** and **Hand Control** are the two main switches, and each shows its options only while it's on. **Camera** and **Microphone** are always there, under **Settings**. Anything not proven yet is under **Experimental**: bolder selection, pointer and scrolling by gaze, air writing, iPhone features, Desk View, Demo Mode and the MCP setup.
+Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk to …** picks your AI. **Eye Control** and **Hand Control** are the two main switches, and each shows its options only while it's on. **Camera**, **Microphone** and **Show Hints** are always there, under **Settings**. Anything not proven yet is under **Experimental**: bolder selection, pointer and scrolling by gaze, air writing, iPhone features, Desk View, Demo Mode and the MCP setup.
 
 - **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions asked one by one (required and optional, with live status), the AI apps found on your Mac (click the one to use), and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
 - **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear just below them.

@@ -32,6 +32,7 @@ import cv2
 import numpy as np
 
 from . import ai, devices, macos, permissions
+from .conditions import Conditions, judge, measure
 from .confidence import Confidence
 from .hands import PhoneGlance
 from .model import (MAX_SPOTS, SAME_SPOT_CM, FixationDetector, HeadPointer, HeadRefine, MultiScreenModel,
@@ -138,6 +139,7 @@ class State:
         self.screen = None             # display id you're looking at
         self.head_out = 0.0            # cm outside the head positions seen in calibration
         self.conf = Confidence(args.element_radius, args.window_radius, args.conf_scale, args.guidance)
+        self.cond = Conditions()       # light, glare, distance...: what keeps the camera from seeing you well
         self.last_hint = None
         self.selected = None           # what the glow shows as selected (for voice actions)
         self.calib_error = None
@@ -261,6 +263,7 @@ class State:
             self.click_X.clear(); self.click_Y.clear(); self.click_D.clear()
             self.model = MultiScreenModel()
             self.conf.level, self.conf.radius, self.conf.hint, self.conf.away_since = "none", None, None, None
+            self.conf.moving = False
             self.gaze = None
         log("calibration erased")
 
@@ -399,6 +402,41 @@ def let_go(st: State):
     st.ui_queue.put(("press", None))
 
 
+def tell_hint(st: State, off=False):
+    """One hint at a time: what the camera can't see comes before where you sit."""
+    if off:
+        st.cond.reset()
+        hint = None
+    else:
+        hint = st.cond.hint or (st.conf.hint if st.eyes_on and time.time() - st.conf._seen < 2 else None)
+    if hint != st.last_hint:
+        st.last_hint = hint
+        st.ui_queue.put(("guide", hint))
+
+
+def check_conditions(st: State, frame, lm, blink=0.0):
+    """Twice a second: is anything in the way of a good job?"""
+    now = time.monotonic()
+    if now >= st.cond.next:
+        st.cond.next = now + 0.5
+        found = st.cond.found          # eyes closed or looking down: nothing new to learn
+        if blink < 0.35:
+            try:
+                found = judge(measure(frame, lm), st.fps or 30, st.eyes_on, macos.input_age() < 8)
+            except Exception as e:     # a hint is never worth losing the tracking for
+                found = None
+                if not st.cond.failed:
+                    st.cond.failed = True
+                    log("conditions not checked:", repr(e))
+        if found is None and lm is not None and st.eyes_on and st.conf.moving:
+            found = "moving"
+        before = st.cond.kind
+        # while the dots are up the pill can't show: keep the hint for later
+        if st.cond.update(found, st.conf.guidance and not st.calibrating) != before:
+            log("conditions:", st.cond.kind or "fine again")
+    tell_hint(st)
+
+
 def camera_thread(st: State):
     """One bad frame must not end tracking until the next launch."""
     while True:
@@ -458,6 +496,7 @@ def camera_loop(st: State, cap):
                 cap = None
                 log("camera off")
             st.face, st.gaze, st.preview_png = False, None, None
+            tell_hint(st, off=True)
             time.sleep(0.2)
             continue
         if cap is None:
@@ -506,6 +545,7 @@ def camera_loop(st: State, cap):
         ts = max(ts + 1, int(time.monotonic() * 1000))
         if st.paused:
             st.face = False
+            tell_hint(st, off=True)
             if HANDS is not None and HANDS.gestures:     # an open palm resumes
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 for ev in HANDS.process(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
@@ -541,6 +581,7 @@ def camera_loop(st: State, cap):
                          res.facial_transformation_matrixes[0] if res.facial_transformation_matrixes else None,
                          W, H, now)
         st.face = s is not None
+        check_conditions(st, frame, res.face_landmarks[0] if s is not None else None, s.blink if s is not None else 0.0)
         if not st.eyes_on:                    # the face only helps tell a hand from an ear
             st.gaze = st.raw_gaze = None
             if st.args.preview and now - last_preview > 0.1:
@@ -596,9 +637,6 @@ def camera_loop(st: State, cap):
                         and fix.info and st.relevant(fix) and not getattr(fix, "_crop_queued", False):
                     fix._crop_queued = True
                     st.work_queue.put(("crop", fix))
-                if st.conf.hint != st.last_hint:
-                    st.last_hint = st.conf.hint
-                    st.ui_queue.put(("guide", st.conf.hint))
                 handle_cursor(st, fix, ev)
                 scroll_since = handle_scroll(st, fix, now, scroll_since)
 
@@ -606,7 +644,8 @@ def camera_loop(st: State, cap):
         if st.args.click_calibration and st.cursor_mode == "off":
             down = macos.left_button_down()
             seen = [x.vec for x in list(st.recent_samples)[-4:] if abs(now - x.t) < 0.6]
-            if down and not was_down and len(seen) >= 3 and st.model.ready and not st.calibrating:
+            if down and not was_down and len(seen) >= 3 and st.model.ready and not st.calibrating \
+                    and not st.conf.moving and not st.cond.kind:
                 mx, my = macos.mouse_location()
                 vec = np.mean(seen, axis=0)
                 with st.lock:
@@ -1170,7 +1209,18 @@ class UI:
     }
     GUIDE = {"closer": ("arrow.down.right.and.arrow.up.left", "closer", "closer_sub"),
              "back": ("arrow.up.left.and.arrow.down.right", "back", "back_sub"),
-             "usual": ("figure.seated.side.right", "usual", "usual_sub")}
+             "usual": ("figure.seated.side.right", "usual", "usual_sub"),
+             "covered": ("video.slash.fill", "covered", "covered_sub"),
+             "dark": ("lightbulb.fill", "dark", "dark_sub"),
+             "backlit": ("sun.max.fill", "backlit", "backlit_sub"),
+             "glare": ("eyeglasses", "glare", "glare_sub"),
+             "unclear": ("eye.trianglebadge.exclamationmark", "unclear", "unclear_sub"),
+             "far": ("arrow.down.right.and.arrow.up.left", "far", "far_sub"),
+             "too_high": ("laptopcomputer", "too_high", "too_high_sub"),
+             "edge": ("person.crop.rectangle", "edge", "edge_sub"),
+             "unseen": ("person.crop.circle.badge.questionmark", "unseen", "unseen_sub"),
+             "slow": ("gauge.with.dots.needle.33percent", "slow", "slow_sub"),
+             "moving": ("figure.walk", "moving", "moving_sub")}
 
     def __init__(self, st: State):
         from . import ui_native as N
@@ -1222,7 +1272,7 @@ class UI:
         if self._cfg.get("desk") and not st.stopped:
             self.desk.toggle(True, d=N.active_display(st))
         self.onboarding = None
-        self._offer, self._offer_next = None, 0.0
+        self._offer, self._offer_next, self._offered = None, 0.0, []
         self._cal_when_ready = False
         self._new_displays = None     # (since, displays): a change that hasn't settled yet
         self._icon_t = 0.0
@@ -1453,8 +1503,10 @@ class UI:
             status = T(st.cam_problem)
         elif self.paused:
             status = T("m_paused")
-        elif not st.eyes_on:
+        elif not st.eyes_on and not st.cond.kind:
             status = f"{T('m_hands_only')} · {st.fps:.0f} fps"
+        elif st.cond.kind:
+            status = T(st.cond.kind)
         elif not st.face:
             status = "No face in view" if self.N.ui_language() == "en" else "Sem cara à vista"
         else:
@@ -1462,6 +1514,8 @@ class UI:
         m.status.setTitle_(status)
         names = {d["id"]: ("MacBook" if d["main"] else f"Display {i + 1}") for i, d in enumerate(st.displays)}
         lv = T("lv_" + (st.conf.level or "none"))
+        if st.cond.kind and not (st.stopped or self.paused or st.cam_problem):      # and how to fix it
+            return m.detail.setTitle_(T(st.cond.kind + "_sub"))
         m.detail.setTitle_(f"{T('m_screen')}: {names.get(st.screen, '—')}   ·   {T('m_precision')}: {lv}")
 
     def refresh_menu(self):
@@ -1692,6 +1746,7 @@ class UI:
         if not key or key not in self.GUIDE or self.calib is not None or self.paused or self.st.stopped:
             self.guide.hide()
             return
+        self._offer = None                   # it uses the same pill
         icon, title, sub = self.GUIDE[key]
         d = self.N.active_display(self.st)
         self.guide_disp = d["id"]
@@ -1849,7 +1904,7 @@ class UI:
             self._icon_t = now
             self.refresh_status()             # stays true while the menu is open
             state = ("off" if st.stopped else "paused" if self.paused else "listening" if self.listening
-                     else "noface" if st.eyes_on and not st.face and not st.args.mouse_as_gaze else "idle")
+                     else "noface" if st.eyes_on and (not st.face or st.cond.kind not in (None, "moving")) and not st.args.mouse_as_gaze else "idle")
             if state != getattr(self, "_icon_state", None):
                 self._icon_state = state
                 self.menu.set_icon(state)
@@ -1867,29 +1922,48 @@ class UI:
                 self._cal_when_ready = False
                 self.start_calibration("all")
 
-    OFFER_AFTER, OFFER_S, OFFER_EVERY, LOOK_S = 30.0, 9.0, 1800.0, 1.5
+    OFFER_AFTER, OFFER_FAR, OFFER_S, OFFER_EVERY, OFFER_GAP, LOOK_S = 30.0, 6.0, 10.0, 1800.0, 120.0, 1.5
+
+    def _new_place(self, now):
+        """Not offered lately from about here. Sitting and standing are asked about separately."""
+        st = self.st
+        seen = list(st.recent_samples)
+        if not seen:
+            return None
+        t = seen[-1].vec[[32, 33, 34]] * 10
+        self._offered = [o for o in self._offered if now - o[0] < self.OFFER_EVERY]
+        return None if any(o[1] == st.screen and head_offset_cm(t, o[2]) < 10 for o in self._offered) else (now, st.screen, t)
 
     def _tick_offer(self, hide):
-        """You've been sitting somewhere new for a while: offer to learn it. Looking at the
-        offer is enough to start; looking away lets it go, and it won't be back for long."""
+        """You've settled somewhere new: offer to learn it. After half a minute when you just
+        sit a bit differently, after a few seconds when it's another place altogether (you
+        stood up). Looking at the offer is enough to start; looking away lets it go, and from
+        that place it won't be back for long."""
         st, now = self.st, time.time()
         busy = hide or self.listening or not st.face or not st.model.ready or st.headptr is not None \
-            or (self.onboarding is not None and self.onboarding.win.isVisible())
+            or (self.onboarding is not None and self.onboarding.win.isVisible()) \
+            or st.conf.moving or st.cond.kind
         o = self._offer
         if o is None:
-            away = st.conf.away_since
-            if busy or not away or now - away < self.OFFER_AFTER or now < self._offer_next or self.guide.visible \
-                    or not st.conf.guidance:
+            away, still = st.conf.away_since, st.conf.still_since
+            if busy or not away or not still or self.guide.visible or not st.conf.guidance or now < self._offer_next \
+                    or now - max(away, still) < (self.OFFER_FAR if st.conf.far_off else self.OFFER_AFTER):
                 return
             d = self.N.active_display(st)
             if self._looks_at_top(d):             # reading there: don't start by accident
                 return
-            self._offer_next = now + self.OFFER_EVERY
+            place = self._new_place(now)
+            if place is None:
+                return
+            self._offered.append(place)
+            self._offer_next = now + self.OFFER_GAP
             st.conf.quiet_until = now + self.OFFER_EVERY / 3
-            self._offer = dict(d=d, until=now + self.OFFER_S, t=now, look=0.0)
-            self.guide.show(d, "figure.seated.side.right", "#0a84ff", self.N.T("offer"), self.N.T("offer_sub"), "meter")
+            far = st.conf.far_off
+            self._offer = dict(d=d, until=now + self.OFFER_S, t=now, look=0.0, far=far)
+            self.guide.show(d, "figure.stand" if far else "figure.seated.side.right", "#0a84ff",
+                            self.N.T("offer_far" if far else "offer"), self.N.T("offer_sub"), "meter")
             return
-        looking = self._looks_at_top(o["d"])
+        looking = self._looks_at_top(o["d"], 1.6 if o["far"] else 1)
         o["look"] = max(0.0, o["look"] + (now - o["t"]) * (1 if looking else -2))
         o["t"] = now
         self.guide.set_level(o["look"] / self.LOOK_S / 18)
@@ -1903,10 +1977,11 @@ class UI:
             self._offer = None
             self.guide.hide()
 
-    def _looks_at_top(self, d):
+    def _looks_at_top(self, d, slack=1):
         """Looking at the pill, give or take: from a new position the gaze is a bit off."""
         g = self.st.gaze
-        return bool(g) and self.st.screen == d["id"] and abs(g[0] - d["x"] - d["w"] / 2) < 330 and g[1] - d["y"] < 190
+        return bool(g) and self.st.screen == d["id"] and abs(g[0] - d["x"] - d["w"] / 2) < 330 * slack \
+            and g[1] - d["y"] < 190 * slack
 
     def _tick_coach(self):
         """Hand guide: visible while gestures/wand/writing are on and a hand was seen
@@ -1975,6 +2050,11 @@ class UI:
         T = self.N.T
         d = self.calib["points"][0][1]
         self.calib["disp"] = d["id"]
+        bad = self.st.cond.kind                    # dots seen badly would teach it wrong: say so first
+        if bad and not self.calib.get("warned"):
+            self.calib["warned"] = True
+            self.calscreen.message(d, T(bad), T(bad + "_sub") + "\n" + T("cal_soon"))
+            return self._after(6000, self._calib_intro)
         if self.calib["mode"] == "recenter":
             self.calscreen.message(d, T("cal_recenter"), "")
             delay = 1400
