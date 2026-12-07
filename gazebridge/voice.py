@@ -10,25 +10,26 @@ import numpy as np
 
 RATE = 16000
 QUIET = 0.002          # the loudest tenth of a second is below this: nobody spoke
-VIRTUAL_MICS = ("virtual", "manycam", "blackhole", "zoom", "teams", "loopback", "soundflower")
 
 
-def pick_microphone(prefer: str | None = None):
-    """Index of the mic to use: the one named with --mic, else a real (non-virtual)
-    microphone, preferring the built-in one."""
+def open_microphone(chosen, **kw):
+    """An open input stream on the microphone to use now; devices may have come and gone."""
     import sounddevice as sd
-    devs = [(i, d) for i, d in enumerate(sd.query_devices()) if d["max_input_channels"] > 0]
-    if prefer:
-        for i, d in devs:
-            if prefer.lower() in d["name"].lower():
-                return i, d["name"]
-    real = [(i, d) for i, d in devs if not any(v in d["name"].lower() for v in VIRTUAL_MICS)]
-    for i, d in real:
-        if "macbook" in d["name"].lower() or "built-in" in d["name"].lower():
-            return i, d["name"]
-    if real:
-        return real[0][0], real[0][1]["name"]
-    return None, "default"
+    from . import devices
+    for attempt in (1, 2):
+        sd._terminate()              # PortAudio only looks for devices when it starts (1 ms)
+        sd._initialize()
+        mic = devices.pick_microphone(chosen)
+        index = next((i for i, d in enumerate(sd.query_devices()) if mic and d["max_input_channels"] > 0
+                      and d["name"] == mic["name"]), None)
+        try:
+            stream = sd.InputStream(device=index, **kw)
+            stream.start()
+            return stream
+        except sd.PortAudioError:
+            if attempt == 2:
+                raise
+            time.sleep(0.2)
 
 
 def silent(audio: np.ndarray) -> bool:
@@ -46,16 +47,16 @@ class Recorder:
     """Records from the mic until stop() is called (push-to-talk) or, with
     until_silence=True, until you stop talking (for voice-triggered recordings)."""
 
-    def __init__(self, device=None):
-        self.device = device
+    def __init__(self, mic=None):
+        self.mic = mic               # its name, or None for the best one
+        self.spoke = False           # with until_silence: somebody did speak
         self.frames: list[np.ndarray] = []
         self.done = threading.Event()
         self.stream = None
         self.level = 0.0
 
     def start(self, until_silence=False, max_s=90.0, silence_s=1.6, give_up_s=8.0):
-        import sounddevice as sd
-        self.frames, self.done = [], threading.Event()
+        self.frames, self.done, self.spoke = [], threading.Event(), not until_silence
         t0 = time.time()
         state = {"noise": None, "spoke_at": None, "quiet_since": None}
 
@@ -75,6 +76,7 @@ class Recorder:
             thr = max((state["noise"] or 0.003) * 3.0, 0.01)
             if rms > thr:
                 state["spoke_at"] = state["spoke_at"] or now
+                self.spoke = True
                 state["quiet_since"] = None
             elif state["spoke_at"]:
                 state["quiet_since"] = state["quiet_since"] or now
@@ -83,9 +85,7 @@ class Recorder:
             elif now - t0 > give_up_s:
                 self.done.set()
 
-        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
-                                     device=self.device, callback=cb, blocksize=1600)
-        self.stream.start()
+        self.stream = open_microphone(self.mic, samplerate=RATE, channels=1, dtype="float32", callback=cb, blocksize=1600)
 
     def stop(self) -> np.ndarray:
         self.done.set()

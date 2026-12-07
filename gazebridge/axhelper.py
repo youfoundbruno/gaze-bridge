@@ -12,8 +12,10 @@ def main():
     macos.set_timeout(2.0)          # one frozen app must not block every lookup
     macos.enable_all_apps()
     for line in sys.stdin:
+        n = None
         try:
             q = json.loads(line)
+            n = q.get("id")
             cmd = q.get("cmd", "lookup")
             if cmd == "lookup":
                 info = macos.element_at(float(q["x"]), float(q["y"]), own_pid)
@@ -31,7 +33,7 @@ def main():
                 info = {"error": f"unknown cmd {cmd}"}
         except Exception as e:
             info = {"error": repr(e)}
-        sys.stdout.write(json.dumps(info, ensure_ascii=False, default=str) + "\n")
+        sys.stdout.write(json.dumps({"id": n, "answer": info}, ensure_ascii=False, default=str) + "\n")
         sys.stdout.flush()
 
 

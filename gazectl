@@ -8,4 +8,4 @@ case $cmd in
   history) q="/fixations?seconds=${2:-60}";;
   *)       q="/$cmd";;
 esac
-curl -s "http://127.0.0.1:$port$q" | /usr/bin/python3 -m json.tool --no-ensure-ascii
+curl -sK "${GAZE_BRIDGE_HOME:-$HOME/.gaze-bridge}/key" "http://127.0.0.1:$port$q" | /usr/bin/python3 -m json.tool --no-ensure-ascii

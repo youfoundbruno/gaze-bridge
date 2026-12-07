@@ -43,7 +43,7 @@ int main(int argc, char **argv) {
     const char *h = getenv("HOME");
     snprintf(logdir, sizeof logdir, "%s/.gaze-bridge", h ? h : "/tmp");
     snprintf(logf, sizeof logf, "%s/gaze-bridge.log", logdir);
-    mkdir(logdir, 0755);
+    mkdir(logdir, 0700);
 
     setenv("PYTHONHOME", home, 1);
     setenv("PYTHONPATH", app, 1);
@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&fa, 1, logf, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    posix_spawn_file_actions_addopen(&fa, 1, logf, O_WRONLY | O_CREAT | O_APPEND, 0600);
     posix_spawn_file_actions_adddup2(&fa, 1, 2);
 
     signal(SIGTERM, forward); signal(SIGINT, forward); signal(SIGHUP, forward);

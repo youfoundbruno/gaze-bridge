@@ -63,6 +63,16 @@ def share(w):
     _SHARED.append(w)
 
 
+def alert(title, text):
+    from AppKit import NSAlert, NSApplication
+    NSApplication.sharedApplication().setActivationPolicy_(1)
+    a = NSAlert.alloc().init()
+    a.setMessageText_(T(title))
+    a.setInformativeText_(T(text))
+    NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    a.runModal()
+
+
 def unshare(w):
     """An overlay window that is gone for good."""
     _SHARED[:] = [o for o in _SHARED if o is not w]
@@ -136,6 +146,9 @@ S = {
         cam_missing="No camera found", cam_missing_sub="Connect a webcam and it starts by itself",
         not_sent="Not sent — message copied", not_sent_sub="Open the app you talk to and paste it there",
         camera_on="Camera on", camera_on_sub="Following your eyes again",
+        m_cam_pick="Camera", m_mic_pick="Microphone", m_auto="Automatic",
+        cam_moved="Camera changed", cam_moved_sub="Recalibrate, so it knows where this one sits",
+        already="Gaze Bridge is already running", already_sub="Another copy is open, maybe in another user's account. Quit it, then open this one.",
         m_camera="Show Camera", m_howto="How Gaze Bridge Works…", m_pause="Pause Tracking",
         m_quit="Quit Gaze Bridge",
         cal_title="Calibration", cal_intro="Sit the way you usually do and stay there.",
@@ -236,6 +249,9 @@ S = {
         cam_missing="Nenhuma câmara encontrada", cam_missing_sub="Ligue uma webcam e começa sozinho",
         not_sent="Não enviado — mensagem copiada", not_sent_sub="Abra a app com que fala e cole lá",
         camera_on="Câmara ligada", camera_on_sub="A seguir o olhar outra vez",
+        m_cam_pick="Câmara", m_mic_pick="Microfone", m_auto="Automático",
+        cam_moved="Câmara mudada", cam_moved_sub="Calibre de novo, para saber onde esta está",
+        already="O Gaze Bridge já está aberto", already_sub="Há outra cópia aberta, talvez na conta de outro utilizador. Feche-a e abra esta.",
         m_camera="Mostrar câmara", m_howto="Como funciona o Gaze Bridge…", m_pause="Pausar",
         m_quit="Sair do Gaze Bridge",
         cal_title="Calibração", cal_intro="Sente-se como habitualmente e fique assim.",
@@ -1189,6 +1205,8 @@ class MenuController(NSObject):
 
     def toggleWrite_(self, s): self.app.cmd("air_write")
     def chooseAI_(self, s): self.app.cmd("ai:" + str(s.representedObject()))
+    def chooseCam_(self, s): self.app.cmd("cam:" + str(s.representedObject()))
+    def chooseMic_(self, s): self.app.cmd("mic:" + str(s.representedObject()))
     def copyMcp_(self, s): self.app.cmd("mcp:" + str(s.representedObject()))
     def toggleGlow_(self, s): self.app.cmd("glow")
     def toggleHints_(self, s): self.app.cmd("hints")
@@ -1329,6 +1347,9 @@ class MenuBar:
 
         self.i_camera = add(T("m_camera"), "toggleCamera:", icon="camera")
         self.i_pause = add(T("m_pause"), "togglePause:", icon="pause.circle")
+        self.i_cam_pick = add(T("m_cam_pick"), icon="web.camera")
+        self.cam_menu = submenu(self.i_cam_pick)
+        self.mic_menu = submenu(add(T("m_mic_pick"), icon="mic"))
 
         # ---- not proven yet
         x = submenu(add(T("m_lab"), icon="flask"))
@@ -1375,9 +1396,20 @@ class MenuBar:
         show(e and not off, self.x_eyes, self.i_bold, self.i_cursor, self.i_scroll)
         show(e and not off and s["glance"], self.i_phone, self.i_phone_mirror)
         show(h and not off, self.x_hands, self.i_write, self.i_touch)
-        show((e or h) and not off, self.i_camera, self.i_pause)
+        show((e or h) and not off, self.i_camera, self.i_pause, self.i_cam_pick)
         show(not off, self.i_desk)
         show(e or h or off, self.i_stop)
+
+    def set_devices(self, menu, action, found, chosen):
+        """A camera or microphone submenu: Automatic, then what's connected."""
+        menu.removeAllItems()
+        chosen = chosen if chosen in [i for i, _ in found] else ""
+        for i, name in [("", T("m_auto")), *found]:
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(name, action, "")
+            it.setTarget_(self.ctrl)
+            it.setRepresentedObject_(i)
+            it.setState_(1 if i == chosen else 0)
+            menu.addItem_(it)
 
     def set_ais(self, ais, chosen):
         """The "Talk To" submenu: what's installed, with the chosen one ticked."""

@@ -19,6 +19,7 @@ import json
 import os
 import queue
 import random
+import secrets
 import re
 import threading
 import time
@@ -30,7 +31,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
-from . import ai, macos, permissions
+from . import ai, devices, macos, permissions
 from .confidence import Confidence
 from .hands import PhoneGlance
 from .model import (MAX_SPOTS, SAME_SPOT_CM, FixationDetector, HeadPointer, HeadRefine, MultiScreenModel,
@@ -55,36 +56,53 @@ class AXClient:
     or menu bar (AppKit then runs on that thread); out-of-process it's always safe."""
 
     def __init__(self):
-        self.proc = None
+        self.proc, self.buf, self.n = None, b"", 0
         self.lock = threading.Lock()
 
     def start(self):
         import subprocess
         import sys
+        self.buf = b""
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "gazebridge.axhelper", str(OWN_PID)],
             cwd=str(Path(__file__).resolve().parent.parent),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 
     def element_at(self, x, y, timeout=4.0) -> dict:
         return self.call({"x": x, "y": y}, timeout)
 
-    def call(self, q: dict, timeout=4.0) -> dict:
+    def _answer(self, n, timeout) -> dict | None:
+        """The answer to question n; late answers to older ones are skipped."""
         import select
+        end = time.monotonic() + timeout
+        while True:
+            while b"\n" in self.buf:
+                line, self.buf = self.buf.split(b"\n", 1)
+                a = json.loads(line)
+                if a["id"] == n:
+                    return a["answer"]
+            if not select.select([self.proc.stdout], [], [], max(0, end - time.monotonic()))[0]:
+                return None
+            data = os.read(self.proc.stdout.fileno(), 1 << 16)
+            if not data:
+                return None
+            self.buf += data
+
+    def call(self, q: dict, timeout=4.0) -> dict:
         with self.lock:
             # A press may have worked even if no answer came: never press twice.
             for attempt in ((1,) if q.get("cmd") in ("press", "use_element") else (1, 2)):
                 if self.proc is None or self.proc.poll() is not None:
                     self.start()
+                self.n += 1
                 try:
-                    self.proc.stdin.write(json.dumps(q) + "\n")
-                    self.proc.stdin.flush()
-                    r, _, _ = select.select([self.proc.stdout], [], [], timeout)
-                    if r:
-                        line = self.proc.stdout.readline()
-                        if line:
-                            return json.loads(line)
-                except (BrokenPipeError, ValueError, OSError):
+                    self.proc.stdin.write(json.dumps({**q, "id": self.n}).encode() + b"\n")
+                    a = self._answer(self.n, timeout)
+                    if a is not None:
+                        return a
+                    if timeout < 2 and self.proc.poll() is None:     # in a hurry: it's slow, not stuck
+                        break
+                except (ValueError, KeyError, OSError):
                     pass
                 self.proc.kill()
                 self.proc = None
@@ -105,6 +123,9 @@ class State:
         self.displays = macos.displays()
         self.bounds: dict = {}         # display id -> (x, y, w, h) the saved dots belong to
         self.calibrating = False
+        self.cam_id = None             # the camera chosen in the menu
+        self.cam_again = False         # open the camera again: another one was chosen
+        self.crops_until = 0.0         # an AI tool asked lately: keep a screenshot of each look
         self.model = MultiScreenModel()   # head pose -> screen, then eyes+head -> point
         self.calib_X: list = []        # explicit calibration samples
         self.calib_Y: list = []
@@ -356,14 +377,16 @@ def camera_problem():
     return None if AV.devicesWithMediaType_(AVFoundation.AVMediaTypeVideo) else "cam_missing"
 
 
-def open_camera(index: int):
+def open_camera(st):
+    d = None if st.args.camera is not None and st.cam_id is None else devices.pick_camera(st.cam_id)
+    index = d["index"] if d else st.args.camera or 0
     cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     if not cap.isOpened():
         cap.release()
         return None
-    log("camera open")
+    log("camera open:", d["name"] if d else index)
     return cap
 
 
@@ -411,6 +434,7 @@ def camera_loop(st: State, cap):
     scroll_since = None
     idle = False                              # paused or stopped, mouse already let go
     last_frame = time.time()
+    seen_any = False                          # pictures since the camera was opened
 
     while True:
         if (st.stopped or st.paused) != idle:
@@ -425,7 +449,8 @@ def camera_loop(st: State, cap):
             let_go(st)                        # Hand Control was just turned off
         if abs(time.time() - away_t) > 2:
             away, away_t = macos.away(), time.time()
-        if st.stopped or away or not st.camera_needed():
+        if st.stopped or away or st.cam_again or not st.camera_needed():
+            st.cam_again = False
             if cap is not None:
                 if holding:
                     let_go(st)
@@ -438,14 +463,15 @@ def camera_loop(st: State, cap):
         if cap is None:
             problem = camera_problem()
             if problem is None:
-                cap = open_camera(st.args.camera)
+                cap = open_camera(st)
+                st.cam_again, seen_any = False, False
                 problem = None if cap is not None else "cam_missing"
             if problem != st.cam_problem:
                 st.cam_problem = problem
                 if problem:
                     log("no camera access: turn it on in System Settings → Privacy & Security → Camera"
                         if problem == "cam_denied" else
-                        f"could not open camera {st.args.camera} (try --list-cameras, then --camera N)")
+                        "could not open the camera (pick another in the menu bar)")
                     if permissions.allowed("camera") is not None:   # not asked yet: the guide does that
                         hud(st, problem)
             if cap is None:
@@ -461,12 +487,21 @@ def camera_loop(st: State, cap):
             if holding and time.time() - last_frame > 1:
                 let_go(st)                    # never leave the mouse button held down
             if time.time() - last_frame > 5:  # unplugged, or taken away: start over
-                log("the camera stopped sending pictures")
                 cap.release()
                 cap = None
                 st.face, st.gaze = False, None
+                if seen_any:
+                    log("the camera stopped sending pictures")
+                else:                         # it never did: no need to try every 5 seconds
+                    log("the camera sends no pictures")
+                    for _ in range(100):
+                        if st.stopped or st.cam_again or not st.camera_needed():
+                            break
+                        time.sleep(0.2)
+                continue
             time.sleep(0.05)
             continue
+        seen_any = True
         now = last_frame = time.time()
         ts = max(ts + 1, int(time.monotonic() * 1000))
         if st.paused:
@@ -557,7 +592,7 @@ def camera_loop(st: State, cap):
                     with st.lock:
                         st.history.append(fix)
                     st.work_queue.put(("lookup", fix))
-                elif ev == "extend" and fix.crop is None and fix.duration >= st.args.crop_ms / 1000 \
+                elif ev == "extend" and now < st.crops_until and fix.crop is None and fix.duration >= st.args.crop_ms / 1000 \
                         and fix.info and st.relevant(fix) and not getattr(fix, "_crop_queued", False):
                     fix._crop_queued = True
                     st.work_queue.put(("crop", fix))
@@ -883,6 +918,7 @@ class Writer:
     def end(self):
         if HANDS is None:
             return
+        front = macos.frontmost_app()
         from . import ui_native
         from .hands import recognize
         strokes = HANDS.end_write()
@@ -903,7 +939,10 @@ class Writer:
         if iphone.is_front():
             iphone.type_text(text)          # typed straight into the mirrored iPhone
         else:
-            macos.paste_items([("text", text)])
+            if not macos.paste_items([("text", text)], only_in=front):
+                from .hands import copy_to_clipboard
+                copy_to_clipboard(text)
+                return hud(self.st, "not_sent")
         hud(self.st, "typed", text=text)
 
 
@@ -982,6 +1021,9 @@ def make_handler(st: State):
         def do_GET(self):
             if self._from_web_page():
                 return self._send({"error": "web pages can't control Gaze Bridge"}, 403)
+            if not secrets.compare_digest(self.headers.get("X-Gaze-Key") or "", st.http_key):
+                return self._send({"error": "the key is missing. Use: curl -sK ~/.gaze-bridge/key localhost:"
+                                            f"{PORT}{urlparse(self.path).path}"}, 403)
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             path = u.path.rstrip("/") or "/status"
@@ -1003,8 +1045,12 @@ def make_handler(st: State):
                     info = AX.element_at(x, y)
                     t = dict(x=round(x), y=round(y), source="mouse pointer", gaze_level="element",
                              crop=take_crop(st, x, y, info, f"pointer-{int(time.time())}"), **info)
+                elif t and not t.get("crop") and time.time() - t["t_end"] < 10:          # still on screen, most likely
+                    t["crop"] = take_crop(st, t["x"], t["y"], t, f"fix-{int(time.time())}", t.get("gaze_level") or "window")
+                st.crops_until = time.time() + 600
                 return self._send(t or {"error": "nothing looked at recently (is the tracker calibrated?)"})
             if path == "/fixations":
+                st.crops_until = time.time() + 600
                 secs = float(q.get("seconds", 60))
                 cut = time.time() - secs
                 with st.lock:
@@ -1088,6 +1134,7 @@ class UI:
         "gestures_off": ("hand.raised.slash.fill", "#8e8e93", "gestures_off", None, None, 1.6),
         "phone_on": ("iphone.gen3", "#30d158", "phone_on", "phone_on_sub", None, 3.2),
         "phone_off": ("iphone.gen3.slash", "#8e8e93", "phone_off", None, None, 1.6),
+        "cam_moved": ("video.fill", "#ff9f0a", "cam_moved", "cam_moved_sub", None, 5.0),
         "needs_cal": ("circle.grid.3x3.fill", "#ff9f0a", "needs_cal", None, None, 2.2),
         "paused": ("pause.circle.fill", "#8e8e93", "paused", "paused_sub", None, 3.0),
         "resumed": ("eye.circle.fill", "#30d158", "resumed", None, None, 1.6),
@@ -1204,6 +1251,7 @@ class UI:
         if HANDS is not None:
             HANDS.gestures = cfg.get("gestures", HANDS.gestures)
         st.eyes_on = cfg.get("eyes", True)
+        st.cam_id = cfg.get("cam_id")
         st.find_ais(cfg.get("ai"))
         # Phone glance isn't reliable yet: hidden and off unless started with --phone-glance
         st.phone_on = st.args.phone_glance and cfg.get("phone", True) and st.phone.ready
@@ -1221,7 +1269,7 @@ class UI:
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch, air_write=st.air_write,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
                    login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
-                   off=st.stopped, eyes=st.eyes_on, ai=st.ai.id if st.ai else self._cfg.get("ai"))
+                   off=st.stopped, eyes=st.eyes_on, cam_id=st.cam_id, mic=st.mic, ai=st.ai.id if st.ai else self._cfg.get("ai"))
         try:
             self.SETTINGS.write_text(json.dumps(cfg, indent=1))
         except Exception:
@@ -1298,6 +1346,15 @@ class UI:
                     VOICE.forget()
                 if not (self.onboarding and self.onboarding.win.isVisible()):
                     self.show_hud({"kind": "ai_chosen"})
+        elif name.startswith("cam:"):
+            st.cam_id, st.cam_again = name[4:] or None, True
+            self.show_hud({"kind": "cam_moved"} if st.model.ready else
+                          {"kind": "done", "text": (devices.pick_camera(st.cam_id) or {}).get("name", "")})
+        elif name.startswith("mic:"):
+            st.mic = name[4:] or None
+            if VOICE is not None:
+                VOICE.rec.mic = st.mic or st.args.mic
+            self.show_hud({"kind": "done", "text": (devices.pick_microphone(st.mic) or {}).get("name", "")})
         elif name.startswith("mcp:"):
             from .hands import copy_to_clipboard
             copy_to_clipboard(ai.mcp_setup(name[4:]))
@@ -1418,6 +1475,8 @@ class UI:
         m.i_cursor.setState_(on(st.cursor_mode != "off"))
         m.i_scroll.setState_(on(st.scroll_on))
         m.i_camera.setState_(on(self.camera.shown))
+        m.set_devices(m.cam_menu, "chooseCam:", [(d["id"], d["name"]) for d in devices.cameras()], st.cam_id)
+        m.set_devices(m.mic_menu, "chooseMic:", [(d["name"], d["name"]) for d in devices.microphones()], st.mic)
         m.i_stop.setTitle_(T("m_turn_on") if st.stopped else T("m_turn_off"))
         m.i_stop.setImage_(self.N.symbol("video.fill" if st.stopped else "video.slash", 13, self.N.NSFontWeightRegular))
         m.i_desk.setState_(on(self.desk.shown))
@@ -1792,6 +1851,10 @@ class UI:
                 self._icon_state = state
                 self.menu.set_icon(state)
             self.check_displays()
+            panels = (self.camera.shown, self.desk.shown)
+            if panels != getattr(self, "_panels", panels) and not st.stopped:
+                self._save_settings()              # closed with its own button: stays closed next time
+            self._panels = panels
             if self.desk.session is not None and self.desk.session.isRunning() and not self.desk.shown:
                 self.desk.toggle(False)            # closed with its own button: that camera goes off too
                 self._save_settings()
@@ -2091,6 +2154,24 @@ def release_mouse():
         pass
 
 
+def http_key() -> str:
+    """What local tools must show to talk to the server. Kept as a curl settings file that
+    only you can read: curl -K ~/.gaze-bridge/key …"""
+    f = HOME / "key"
+    try:
+        m = re.search(r"X-Gaze-Key: (\w{32,})", f.read_text())
+        if m:
+            os.chmod(f, 0o600)
+            return m.group(1)
+    except OSError:
+        pass
+    key = secrets.token_hex(24)
+    f.unlink(missing_ok=True)
+    with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        out.write(f'header = "X-Gaze-Key: {key}"\n')
+    return key
+
+
 def tidy_home():
     """Only you can read the folder; old screenshots go, and so does a log that is too big or
     was written by 1.0, which kept what you said and what was on screen."""
@@ -2108,7 +2189,7 @@ def tidy_home():
 
 def main():
     ap = argparse.ArgumentParser(description="Gaze Bridge webcam eye tracker")
-    ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--camera", type=int, help="camera number (default: the one chosen in the menu, else the built-in one)")
     ap.add_argument("--list-cameras", action="store_true")
     ap.add_argument("--calibrate", action="store_true", help="calibrate on start even if a calibration exists")
     ap.add_argument("--cursor", choices=["off", "fixation", "follow"], default="off",
@@ -2158,7 +2239,7 @@ def main():
     ap.add_argument("--command-key", default="right_command",
                     choices=["right_option", "right_command", "right_shift", "right_control", "fn", "none"],
                     help="hold to say a quick command (click, scroll, focus…) about what you're looking at")
-    ap.add_argument("--mic", help="part of the microphone's name (default: built-in, never virtual mics)")
+    ap.add_argument("--mic", help="part of the microphone's name (default: the one chosen in the menu, else the Mac's own)")
     ap.add_argument("--whisper-model", default="mlx-community/whisper-large-v3-turbo",
                     help="MLX Whisper model (smaller/faster: mlx-community/whisper-small-mlx)")
     ap.add_argument("--target-app",
@@ -2204,6 +2285,11 @@ def main():
             WRITER = Writer(st)
         except Exception as e:
             log("hand tracking unavailable:", repr(e), "(run ./setup.sh to get the hand model)")
+    try:
+        saved = json.loads(UI.SETTINGS.read_text())
+    except Exception:
+        saved = {}
+    st.mic, st.cam_id = saved.get("mic"), saved.get("cam_id")
     keys = voice_keys(st, args, voice)
 
     def start_parts():
@@ -2212,10 +2298,10 @@ def main():
         global VOICE
         if args.voice and VOICE is None and permissions.allowed("microphone"):
             from . import actions
-            args.mic_index, mic_name = voice.pick_microphone(args.mic)
             args.home = str(HOME)
-            log(f"microphone: {mic_name}")
             VOICE = actions.VoiceController(st, AX, args, log, take_crop, make_pin)
+            VOICE.rec.mic = st.mic or args.mic
+            log("microphone:", (devices.pick_microphone(VOICE.rec.mic) or {}).get("name"))
             threading.Thread(target=VOICE.warm_up, daemon=True).start()
         if keys is None:
             return True
@@ -2241,7 +2327,15 @@ def main():
         threading.Thread(target=camera_thread, args=(st,), daemon=True).start()
     threading.Thread(target=worker_loop, args=(st,), daemon=True).start()
     threading.Thread(target=iphone_watch, args=(st,), daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(st))
+    st.http_key = http_key()
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(st))
+    except OSError:
+        log(f"port {PORT} is taken: another Gaze Bridge is running")
+        from . import ui_native
+        ui_native.alert("already", "already_sub")
+        AX.proc.kill()
+        os._exit(1)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log(f"listening on http://127.0.0.1:{PORT}  (try: ./gazectl status)")
 

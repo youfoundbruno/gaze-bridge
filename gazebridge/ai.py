@@ -217,7 +217,7 @@ _TEXT = {
     "com.googlecode.iterm2": 'tell application id "com.googlecode.iterm2" to return contents of current session of current window',
 }
 ASKING = re.compile(r"^\W*[❯›>▌●○◉]\s*(\d[.)]\s*)?(yes|no|allow|approve|deny|accept|reject|trust|proceed|run)\b"
-                    r"|\[?\(?\by(es)?\s*/\s*n(o)?\b|do you want to|would you like to run|allow (this|once|always|command)"
+                    r"|\[?\(?\by(es)?\s*/\s*n(o)?\b|do you want to.*\n(?:.*\n){0,3}?\W*1[.)]\s|would you like to run|allow (this|once|always|command)"
                     r"|(enter|return|↵|⏎) to (confirm|select|approve|submit answer)", re.I | re.M)
 
 
@@ -230,6 +230,12 @@ def is_asking(screen: str) -> bool:
     something nobody approved."""
     lines = [s for s in screen.splitlines() if s.strip(" │|╭╮╰╯─")]
     return bool(ASKING.search("\n".join(lines[-16:])))
+
+
+def in_shell_mode(screen: str) -> bool:
+    """Claude Code's "!" box: whatever is sent there runs as a command."""
+    lines = [s for s in screen.splitlines() if s.strip(" │|╭╮╰╯─")]
+    return any(re.match(r"[\s│|]*!(\s|$)", s) for s in lines[-5:])
 
 
 def arrived(before: str, after: str, line: str) -> bool:

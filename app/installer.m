@@ -75,7 +75,13 @@ static void quit_running(void) {
         for (int i = 0; i < n; i++) {
             char path[PROC_PIDPATHINFO_MAXSIZE];
             if (pids[i] == getpid() || proc_pidpath(pids[i], path, sizeof path) <= 0) continue;
-            if ([@(path) ?: @"" hasSuffix:ENGINE] && kill(pids[i], tries < 20 ? SIGTERM : SIGKILL) == 0) alive++;
+            if (![@(path) ?: @"" hasSuffix:ENGINE]) continue;
+            if (tries >= 20) {                /* stuck: its Python too, which holds the camera and port */
+                pid_t kids[64];
+                int k = proc_listchildpids(pids[i], kids, sizeof kids);
+                for (int j = 0; j < k && j < 64; j++) kill(kids[j], SIGKILL);
+            }
+            if (kill(pids[i], tries < 20 ? SIGTERM : SIGKILL) == 0) alive++;
         }
         if (!alive) return;
         usleep(200000);

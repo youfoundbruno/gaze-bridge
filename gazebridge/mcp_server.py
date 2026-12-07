@@ -16,6 +16,8 @@ from mcp.server.fastmcp import FastMCP, Image
 
 BASE = f"http://127.0.0.1:{os.environ.get('GAZE_BRIDGE_PORT', '47800')}"
 
+KEY_FILE = os.path.join(os.environ.get("GAZE_BRIDGE_HOME") or os.path.expanduser("~/.gaze-bridge"), "key")
+
 INSTRUCTIONS = """\
 The user may be controlling their Mac with their eyes, hand and voice (Gaze Bridge).
 If source is "mouse pointer", Eye Control is off and it's what the pointer is on.
@@ -39,9 +41,13 @@ mcp = FastMCP("gaze", instructions=INSTRUCTIONS)
 
 def _get(path: str):
     try:
-        with urllib.request.urlopen(BASE + path, timeout=8) as r:
+        with open(KEY_FILE) as f:
+            key = f.read().split("X-Gaze-Key: ")[1].split('"')[0]
+        with urllib.request.urlopen(urllib.request.Request(BASE + path, headers={"X-Gaze-Key": key}), timeout=12) as r:
             return json.loads(r.read())
-    except urllib.error.URLError:
+    except urllib.error.HTTPError as e:
+        return {"error": f"Gaze Bridge refused ({e.code}). Quit and open it again."}
+    except (OSError, IndexError):
         return {"error": "Gaze Bridge is not running. Open the app (or, from source, run "
                          "`.venv/bin/python -m gazebridge.tracker` in the gaze-bridge folder)."}
 
@@ -64,7 +70,7 @@ def get_gaze_target(include_image: bool = True):
     if include_image and crop and os.path.exists(crop):
         out.append(Image(path=crop))
     elif include_image:
-        out.append("(no screenshot for this glance: it was shorter than the crop threshold "
+        out.append("(no screenshot: they looked at it too long ago or too briefly, "
                    "or Screen Recording permission is missing)")
     return out
 

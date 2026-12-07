@@ -82,7 +82,7 @@ class VoiceController:
     def __init__(self, st, ax, args, log, take_crop, make_pin):
         self.st, self.ax, self.args, self.log = st, ax, args, log
         self.take_crop, self.make_pin = take_crop, make_pin
-        self.rec = Recorder(args.mic_index)
+        self.rec = Recorder(args.mic)
         self.stt = Transcriber(args.whisper_model)
         self.busy = threading.Lock()        # from key down until the message is sent
         self._state = threading.Lock()
@@ -214,7 +214,7 @@ class VoiceController:
                 return
             sound("Pop")
             self.hud("transcribing")
-            text, lang = ("", None) if silent(audio) else self.stt.transcribe(audio)
+            text, lang = ("", None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio)
             self.log(f"heard ({lang}): {len(text.split())} words")      # never the words themselves
             if not text or normalize(text) in CANCEL_WORDS:
                 self.hud("nothing")
@@ -356,7 +356,7 @@ class VoiceController:
         if not macos.wait_front(app) or not ready():
             return self._not_sent(line, f"{who.name}'s tab isn't in front")
         before = ai.visible_text(app)
-        if ai.is_asking(before):            # Return would answer its question for you
+        if ai.is_asking(before) or ai.in_shell_mode(before):     # Return would answer it, or run the message
             return self._not_sent(line, f"{who.name} is waiting for an answer", "asking")
         if not macos.paste_items([("text", line)], only_in=app):
             return self._not_sent(line, f"{who.name}'s tab isn't in front")

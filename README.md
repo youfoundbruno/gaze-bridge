@@ -120,8 +120,7 @@ window is drawn by `app/make_dmg.py`; the double-click install is `app/installer
 
 - **First launch** opens the welcome guide. Calibration follows 13 dots on each display
   (about 25 seconds per screen). It's saved in `~/.gaze-bridge/`.
-- If the wrong camera opens (for example a virtual camera), run with `--list-cameras`
-  and pass `--camera N`.
+- The built-in camera is used if there is one. Choose another in the menu bar (**Camera**), then recalibrate.
 
 Options:
 
@@ -231,7 +230,7 @@ Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows 
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to your AI.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
-- **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. It stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -s 'localhost:47800/menu?cmd=stop'` toggles it.
+- **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. It stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -sK ~/.gaze-bridge/key 'localhost:47800/menu?cmd=stop'` toggles it.
 - **Open at Login** (app only): starts Gaze Bridge when you log in. Off until you turn it on, at the end of the guide or in the menu.
 
 ## Hand Control and phone
@@ -311,13 +310,13 @@ The message includes the app, window, element, URL and nearby text.
   **Input Monitoring** (for the hotkeys).
 - **Speech model:** the first start downloads Whisper large-v3-turbo (about 1.6 GB, from
   Hugging Face). For a smaller one, use `--whisper-model mlx-community/whisper-small-mlx`.
-- **Microphone:** virtual microphones such as ManyCam are skipped. The built-in mic is
-  used unless you pass `--mic "name"`.
+- **Microphone:** choose it in the menu bar (**Microphone**). Automatic uses the one from System
+  Settings, and skips virtual microphones, and Bluetooth ones while there is another.
 - Useful options: `--no-auto-send` (paste so you can review, then say "envia"),
   `--ask-key fn`, `--target-app <bundle id>` (an app that isn't in the menu's Talk to list),
   `--no-voice`.
 - **Starting by voice instead of a key:** add a Voice Control phrase (for example "hey
-  Claude") that runs a Shortcut with `curl -s localhost:47800/ask`. It then listens
+  Claude") that runs a Shortcut with `curl -sK ~/.gaze-bridge/key localhost:47800/ask`. It then listens
   until you stop talking. `/command` does the same for commands.
 
 ## Hands-free control with Voice Control
@@ -330,11 +329,14 @@ a **Run Shell Script** action, then set the command's Perform to **Run Shortcut*
 
 | say | Shortcut runs |
 |---|---|
-| "pin this" | `curl -s localhost:47800/pin` |
-| "recenter eyes" | `curl -s localhost:47800/recenter` |
-| "recalibrate eyes" | `curl -s localhost:47800/calibrate` |
-| "eye cursor" | `curl -s localhost:47800/cursor` (toggles on and off) |
-| "eye scroll" | `curl -s localhost:47800/scroll` (toggles on and off) |
+| "pin this" | `curl -sK ~/.gaze-bridge/key localhost:47800/pin` |
+| "recenter eyes" | `curl -sK ~/.gaze-bridge/key localhost:47800/recenter` |
+| "recalibrate eyes" | `curl -sK ~/.gaze-bridge/key localhost:47800/calibrate` |
+| "eye cursor" | `curl -sK ~/.gaze-bridge/key localhost:47800/cursor` (toggles on and off) |
+| "eye scroll" | `curl -sK ~/.gaze-bridge/key localhost:47800/scroll` (toggles on and off) |
+
+Only tools that show the key in `~/.gaze-bridge/key` get an answer (`-K` hands it to curl), and only your account
+can read it. Shortcuts made for 1.0 need `-K ~/.gaze-bridge/key` added.
 
 From a terminal, the same commands are `./gazectl status|target|pin|recenter|calibrate|cursor|scroll|history`.
 
@@ -354,7 +356,7 @@ From a terminal, the same commands are `./gazectl status|target|pin|recenter|cal
   instead of the webcam.
 - **Two screens:** a display far from the camera is less accurate, because your eyes
   move less (as seen from the camera) when you look at it. Calibrate both screens, or calibrate only one with
-  `curl 'localhost:47800/calibrate?display=1'`.
+  `curl -sK ~/.gaze-bridge/key 'localhost:47800/calibrate?display=1'`.
 - **Electron and Chromium apps** (Claude, VS Code, Chrome) are switched into full
   accessibility mode at start. The first glance at an app opened later may only return
   its window.
@@ -367,7 +369,8 @@ command in your own words (your words plus the window's title and the names of i
 fields; screenshots too if it turns out to be a question, or if your AI has no command-line tool). For commands the AI runs locked down (read-only, no web access), can only pick
 from a short list of actions, and can't click or write until you confirm. AI tools you connect
 can also ask the local MCP server for your gaze target. The local server only answers tools on your Mac
-(curl, Shortcuts, the MCP server) and refuses requests from web pages. Calibration, settings and
+that have your key (curl, Shortcuts, the MCP server) and refuses requests from web pages. While you look around,
+screenshots are only kept after an AI tool asked what you look at, for ten minutes each time. Calibration, settings and
 screenshots live in `~/.gaze-bridge/`, which only your account can read. Screenshots sent with a question are
 deleted after a week, the others after a day (at the next start). The log never holds what you say or what is on screen.
 The camera turns off while the screen is locked or asleep.
