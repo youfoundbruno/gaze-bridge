@@ -1687,7 +1687,10 @@ class UI:
                 self._icon_state = state
                 self.menu.set_icon(state)
         # with the camera off nothing moves on screen: a slow beat keeps the menu and queue alive
-        self.root.after(250 if st.stopped and not self.listening else 16, self.tick)
+        # (with only Eye and Hand Control off, the voice keys still work, so it answers sooner)
+        idle = not self.listening and self.calib is None
+        self.root.after(250 if idle and st.stopped else
+                        100 if idle and not st.camera_needed() and not st.args.mouse_as_gaze else 16, self.tick)
 
     OFFER_AFTER, OFFER_S, OFFER_EVERY, LOOK_S = 30.0, 9.0, 1800.0, 1.5
 
