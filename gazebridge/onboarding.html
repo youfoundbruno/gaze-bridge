@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <style>
   :root {
-    --text: #1d1d1f; --sub: rgba(0,0,0,.55); --faint: rgba(0,0,0,.08);
+    --text: #1d1d1f; --sub: rgba(0,0,0,.55); --faint: rgba(0,0,0,.08); --line: rgba(0,0,0,.18);
     --card: rgba(255,255,255,.62); --card-edge: rgba(255,255,255,.9);
     --accent: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff375f;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --text: #f5f5f7; --sub: rgba(255,255,255,.6); --faint: rgba(255,255,255,.1);
+    :root { --text: #f5f5f7; --sub: rgba(255,255,255,.6); --faint: rgba(255,255,255,.1); --line: rgba(255,255,255,.2);
             --card: rgba(255,255,255,.07); --card-edge: rgba(255,255,255,.14); }
   }
   * { box-sizing: border-box; -webkit-user-select: none; cursor: default; }
@@ -97,6 +97,21 @@
     box-shadow: 0 1px 0 rgba(255,255,255,.5) inset, 0 8px 20px -14px rgba(0,0,0,.4); }
   .perm img { width: 22px; height: 22px; }
   .perm .t { flex: 1; } .perm .t b { display: block; font-size: 13px; } .perm .t span { color: var(--sub); font-size: 12px; }
+  /* AI picker: hairline rows */
+  .ais { width: 100%; max-width: 620px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px;
+    text-align: left; max-height: 270px; overflow-y: auto; }
+  .ai { -webkit-appearance: none; background: none; border: 0; border-bottom: .5px solid var(--line); color: var(--text);
+    font: inherit; text-align: left; display: flex; align-items: center; gap: 12px; padding: 9px 4px; min-width: 0; }
+  .ai img { width: 32px; height: 32px; transition: transform .25s cubic-bezier(.2,1.6,.4,1); }
+  .ai .t { flex: 1; } .ai .t b { display: block; font-size: 13.5px; } .ai .t span { color: var(--sub); font-size: 12px; }
+  .ai i { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--line); transition: all .2s; }
+  .ai.on i { background: var(--accent); box-shadow: none; }
+  .ai.on i:after { content: ""; display: block; width: 5px; height: 9px; margin: 4px 0 0 7px; border: solid #fff;
+    border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .ai:hover img, .ai.on img { transform: scale(1.08); }
+  .ai:focus-visible { outline: 2px solid var(--accent); border-radius: 8px; }
+  .ais p { grid-column: 1 / -1; color: var(--sub); margin: 8px 0 14px; }
+
   .note { color: var(--sub); font-size: 12px; margin-top: 12px; max-width: 540px; }
   .pp .note { margin-top: 8px; }
 
@@ -133,24 +148,24 @@ const B = window.BOOT || {lang: "en", icons: {}, page: 0, perms: {}, launcher: "
 const L = {
  en: {
   back: "Back", next: "Continue", start: "Get Started", done: "Done", later: "Later",
-  w_t: "Look. Talk. Done.", w_s: "Gaze Bridge lets you point at anything on your Mac with your eyes, then talk about it — to Claude, or to your Mac.",
+  w_t: "Look. Talk. Done.", w_s: "Gaze Bridge lets you point at anything on your Mac with your eyes or your hand, then talk about it — to the AI you choose.",
   w1t: "Your eyes point", w1s: "A soft glow follows where you look and settles on what you're reading.",
-  w2t: "Your voice explains", w2s: "Hold right ⌥, say what you want. Claude gets your words, a screenshot and what you were looking at.",
-  w3t: "Your hands rest", w3s: "Hold right ⌘ to click, scroll or focus a window just by looking at it.",
+  w2t: "Your voice explains", w2s: "Hold right ⌥, say what you want. Your AI gets your words, a screenshot and what you were looking at.",
+  w3t: "Your hands rest", w3s: "Hold right ⌘ and say what to do: “click this”, “scroll down”, “archive that email”.",
   privacy: "The camera image and your voice never leave this Mac.",
   g_t: "Precision you can see", g_s: "Webcam tracking is never pixel-perfect, so Gaze Bridge tells you how sure it is — and only promises what it can deliver.",
   g1t: "Element", g1s: "Facing the screen at your usual distance: it locks onto a button, a line, a link.",
-  g2t: "Window", g2s: "A little off-centre: it picks the whole window and lets Claude work out the rest.",
+  g2t: "Window", g2s: "A little off-centre: it picks the whole window and lets your AI work out the rest.",
   g3t: "Screen", g3s: "Far away or on a side screen: the edge glows and the whole screen is shared.",
   g_n: "What you were looking at stays selected for 2 seconds — and is frozen while you speak, so it never jumps away.",
-  c_t: "Talk to Claude", c_s: "Look at something, hold the right Option key and speak in any language. Let go to send.",
+  c_t: "Talk to your AI", c_s: "Look at something, hold the right Option key and speak in any language. Let go to send.",
   hold: "hold", release: "release to send",
   c_e1: "“Why is this test failing?”", c_e2: "“Muda esta cor para azul”", c_e3: "“Summarise this paragraph”",
-  c_n: "Claude receives your words, the selected element or window, and a marked screenshot. If it isn't sure what you mean, it asks.",
-  m_t: "Commands, hands-free", m_s: "Hold the right Command key and say what to do with what you're looking at.",
+  c_n: "Your AI receives your words, the selected element or window, and a marked screenshot. If it isn't sure what you mean, it asks.",
+  m_t: "Commands, hands-free", m_s: "Hold the right Command key and say what to do. These work at once. Say anything else and your AI works it out, then asks you before it clicks or writes.",
   p_click: "presses the button or link", p_double: "double-clicks", p_down: "scrolls the window", p_up: "scrolls back up",
   p_focus: "brings the window forward", p_type: "types the rest of the sentence", p_send: "presses Return",
-  p_pin: "remembers this for Claude", p_rec: "re-centres on a dot", p_cal: "runs calibration again",
+  p_pin: "remembers this for your AI", p_rec: "re-centres on a dot", p_cal: "runs calibration again",
   pe_t: "A few permissions", pe_s: "macOS asks once. They're granted to the app that starts Gaze Bridge",
   pe_cam: "Camera", pe_cam_s: "to see where you look — frames are processed and discarded",
   pe_mic: "Microphone", pe_mic_s: "only while you hold the talk key",
@@ -158,35 +173,38 @@ const L = {
   pe_scr: "Screen Recording", pe_scr_s: "for the screenshot sent with your message",
   pe_in: "Input Monitoring", pe_in_s: "to notice when you hold right ⌥ or ⌘",
   open: "Open Settings", granted: "Allowed", missing: "Needed", restart: "After allowing something, quit and reopen Gaze Bridge from the menu bar.",
+  a_t: "Who do you want to talk to?", a_s: "Found on this Mac. Pick one — you can switch any time from the menu bar.",
+  a_none: "No AI app found yet. Install one, such as Claude, ChatGPT or Cursor, and it shows up here.", a_look: "Look Again",
+  a_term: "in Terminal", a_n: "It gets what you say, a screenshot, and the names of buttons and fields in the window you mean.",
   k_t: "Teach it your eyes", k_s: "Look at 13 dots per screen. Follow the little hint under each one — lean, sit back, turn — so it keeps working when you move.",
   k_1: "Takes about a minute per screen", k_2: "Sit as you normally do, face well lit", k_3: "Recalibrate any time from the menu bar",
   calibrate: "Calibrate Now",
-  x_t: "Experiments", x_s: "Off the screen and into the real world. Try them from the menu bar.",
+  x_t: "Hand Control", x_s: "Turn it on from the menu bar. It works with Eye Control or on its own.",
   x1t: "Write in the air", x1s: "Hold right ⇧, pinch thumb and index finger and write. Let go and it's typed where your cursor is.",
-  x2t: "Hand gestures", x2s: "A quick pinch clicks what's selected. Point and move up or down to scroll. Hold up an open palm to pause.",
-  x3t: "Glance at your phone", x3s: "Look down at your iPhone for a second: what you were reading on the Mac is on its clipboard. With iPhone Mirroring open, your hand becomes a finger on the phone.",
+  x2t: "Point like a wand", x2s: "Point to move the pointer, pinch to click. Pinch and hold a text field to speak into it, then thumbs up to send.",
+  x3t: "Touch your iPhone", x3s: "With iPhone Mirroring open, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe.",
   f_t: "You're all set", f_s: "Gaze Bridge lives in the menu bar. Click the eye for status, settings and this guide.",
  },
  pt: {
   back: "Voltar", next: "Continuar", start: "Começar", done: "Concluído", later: "Mais tarde",
-  w_t: "Olhe. Fale. Feito.", w_s: "O Gaze Bridge deixa-o apontar para qualquer coisa no Mac com os olhos e depois falar sobre isso — com o Claude ou com o próprio Mac.",
+  w_t: "Olhe. Fale. Feito.", w_s: "O Gaze Bridge deixa-o apontar para qualquer coisa no Mac com os olhos ou com a mão e depois falar sobre isso — com a IA que escolher.",
   w1t: "Os olhos apontam", w1s: "Um brilho suave segue o seu olhar e assenta no que está a ler.",
-  w2t: "A voz explica", w2s: "Mantenha o ⌥ direito e diga o que quer. O Claude recebe as palavras, uma captura e o que estava a ver.",
-  w3t: "As mãos descansam", w3s: "Mantenha o ⌘ direito para clicar, deslocar ou trazer uma janela à frente só com o olhar.",
+  w2t: "A voz explica", w2s: "Mantenha o ⌥ direito e diga o que quer. A sua IA recebe as palavras, uma captura e o que estava a ver.",
+  w3t: "As mãos descansam", w3s: "Mantenha o ⌘ direito e diga o que fazer: “clica aqui”, “desce”, “arquiva aquele email”.",
   privacy: "A imagem da câmara e a sua voz nunca saem deste Mac.",
   g_t: "Precisão à vista", g_s: "Uma webcam nunca é perfeita ao pixel, por isso o Gaze Bridge mostra quão seguro está — e só promete o que consegue cumprir.",
   g1t: "Elemento", g1s: "De frente para o ecrã, à distância habitual: fixa um botão, uma linha, um link.",
-  g2t: "Janela", g2s: "Um pouco ao lado: escolhe a janela inteira e o Claude percebe o resto.",
+  g2t: "Janela", g2s: "Um pouco ao lado: escolhe a janela inteira e a sua IA percebe o resto.",
   g3t: "Ecrã", g3s: "Longe ou num ecrã lateral: a margem brilha e partilha o ecrã todo.",
   g_n: "O que estava a ver fica selecionado 2 segundos — e congela enquanto fala, para nunca fugir.",
-  c_t: "Fale com o Claude", c_s: "Olhe para algo, mantenha a tecla Option direita e fale em qualquer língua. Solte para enviar.",
+  c_t: "Fale com a sua IA", c_s: "Olhe para algo, mantenha a tecla Option direita e fale em qualquer língua. Solte para enviar.",
   hold: "manter", release: "soltar para enviar",
   c_e1: "“Porque é que este teste falha?”", c_e2: "“Make this colour blue”", c_e3: "“Resume este parágrafo”",
-  c_n: "O Claude recebe as suas palavras, o elemento ou janela selecionado e uma captura assinalada. Se não tiver a certeza, pergunta.",
-  m_t: "Comandos sem mãos", m_s: "Mantenha a tecla Command direita e diga o que fazer com aquilo que está a ver.",
+  c_n: "A sua IA recebe as suas palavras, o elemento ou janela selecionado e uma captura assinalada. Se não tiver a certeza, pergunta.",
+  m_t: "Comandos sem mãos", m_s: "Mantenha a tecla Command direita e diga o que fazer. Estes funcionam logo. Para tudo o resto, a sua IA percebe o pedido e pergunta antes de clicar ou escrever.",
   p_click: "carrega no botão ou link", p_double: "faz duplo clique", p_down: "desloca a janela", p_up: "volta para cima",
   p_focus: "traz a janela à frente", p_type: "escreve o resto da frase", p_send: "carrega em Enter",
-  p_pin: "guarda isto para o Claude", p_rec: "recentra num ponto", p_cal: "calibra de novo",
+  p_pin: "guarda isto para a sua IA", p_rec: "recentra num ponto", p_cal: "calibra de novo",
   pe_t: "Algumas permissões", pe_s: "O macOS pede uma vez. São dadas à app que inicia o Gaze Bridge",
   pe_cam: "Câmara", pe_cam_s: "para ver para onde olha — as imagens são processadas e descartadas",
   pe_mic: "Microfone", pe_mic_s: "só enquanto mantém a tecla de falar",
@@ -194,13 +212,16 @@ const L = {
   pe_scr: "Gravação de ecrã", pe_scr_s: "para a captura enviada com a mensagem",
   pe_in: "Monitorização de entrada", pe_in_s: "para notar quando mantém ⌥ ou ⌘ direito",
   open: "Abrir Definições", granted: "Permitido", missing: "Necessário", restart: "Depois de permitir algo, saia e reabra o Gaze Bridge a partir da barra de menus.",
+  a_t: "Com quem quer falar?", a_s: "Encontradas neste Mac. Escolha uma — pode mudar quando quiser na barra de menus.",
+  a_none: "Ainda não há nenhuma app de IA. Instale uma, como o Claude, o ChatGPT ou o Cursor, e aparece aqui.", a_look: "Procurar outra vez",
+  a_term: "no Terminal", a_n: "Recebe o que diz, uma captura de ecrã e os nomes dos botões e campos da janela a que se refere.",
   k_t: "Ensine-lhe os seus olhos", k_s: "Olhe para 13 pontos por ecrã. Siga a pequena dica por baixo de cada um — incline-se, recue, vire-se — para continuar a funcionar quando se mexe.",
   k_1: "Cerca de um minuto por ecrã", k_2: "Sente-se como habitualmente, cara bem iluminada", k_3: "Recalibre quando quiser na barra de menus",
   calibrate: "Calibrar agora",
-  x_t: "Experiências", x_s: "Para fora do ecrã e para o mundo real. Experimente-as a partir da barra de menus.",
+  x_t: "Controlo com a mão", x_s: "Ligue-o na barra de menus. Funciona com o controlo com os olhos ou sozinho.",
   x1t: "Escreva no ar", x1s: "Mantenha ⇧ direito, junte polegar e indicador e escreva. Solte e fica escrito onde está o cursor.",
-  x2t: "Gestos com a mão", x2s: "Uma pinça rápida clica no que está selecionado. Aponte e mova para cima ou baixo para deslocar. Mostre a palma para pausar.",
-  x3t: "Olhe para o telemóvel", x3s: "Olhe um segundo para o iPhone: o que estava a ler no Mac fica na área de transferência dele. Com o Espelhamento do iPhone aberto, a mão passa a ser um dedo no telemóvel.",
+  x2t: "Aponte como uma varinha", x2s: "Aponte para mover o ponteiro, faça pinça para clicar. Mantenha a pinça num campo de texto para falar, e polegar para cima para enviar.",
+  x3t: "Toque no iPhone", x3s: "Com o Espelhamento do iPhone aberto, a mão passa a ser um dedo no telemóvel: pinça para tocar, pinça e mover para deslizar.",
   f_t: "Está tudo pronto", f_s: "O Gaze Bridge vive na barra de menus. Clique no olho para o estado, as opções e este guia.",
  }
 };
@@ -245,6 +266,8 @@ const pages = [
    <div class="phr">${cmdRows.map(r => `<div class="ph"><code>${r[0]}</code><span>${r[1]}</span></div>`).join("")}</div>`,
  () => `<div class="pp" style="width:100%;display:flex;flex-direction:column;align-items:center">${img("lock","icon")}<h2>${t.pe_t}</h2><p class="lead">${t.pe_s} (<b>${B.launcher}</b>).</p>
    <div class="perms" id="perms"></div><p class="note">${t.restart}</p></div>`,
+ () => `${img("chat","icon")}<h2>${t.a_t}</h2><p class="lead">${t.a_s}</p>
+   <div class="ais" id="ais"></div><p class="note">${t.a_n}</p>`,
  () => `${img("grid","hero")}<h2>${t.k_t}</h2><p class="lead">${t.k_s}</p>
    <div class="cards">
      <div class="card">${img("grid","icon")}<b>${t.k_1}</b></div>
@@ -260,7 +283,7 @@ const pages = [
      <div class="card">${img("phone","icon")}<b>${t.x3t}</b><span>${t.x3s}</span></div>
    </div>`,
  () => `${img("check","hero")}<h1>${t.f_t}</h1><p class="lead">${t.f_s}</p>
-   <div class="keys"><div class="key"><span class="g">⌥</span><span class="l">CLAUDE</span></div>
+   <div class="keys"><div class="key"><span class="g">⌥</span><span class="l">${B.lang === "pt" ? "IA" : "AI"}</span></div>
    <span class="plus">·</span><div class="key"><span class="g">⌘</span><span class="l">COMMAND</span></div></div>
    <div class="privacy">${img("lock")}${t.privacy}</div>`,
 ];
@@ -284,6 +307,23 @@ function setPerms(p) {
     return `<div class="perm">${unknown ? img("warn") : badge}<div class="t"><b>${name}</b><span>${why}</span></div>${right}</div>`;
   }).join("");
 }
+function setAIs(list, chosen) {
+  B.ais = list; B.ai = chosen;
+  const box = document.getElementById("ais");
+  box.innerHTML = "";
+  for (const a of list) {
+    const b = document.createElement("button");
+    b.className = "ai" + (a.id === chosen ? " on" : "");
+    b.setAttribute("aria-pressed", a.id === chosen);
+    b.innerHTML = `<img src="${a.icon}"><div class="t"><b></b><span></span></div><i></i>`;
+    b.querySelector("b").textContent = a.name;
+    b.querySelector("span").textContent = a.kind === "cli" ? t.a_term : "";
+    b.onclick = () => { send({action: "ai", id: a.id}); setAIs(list, a.id); };
+    box.appendChild(b);
+  }
+  if (!list.length)
+    box.innerHTML = `<p>${t.a_none}</p><div><button class="btn small" onclick="send({action:'ais'})">${t.a_look}</button></div>`;
+}
 function go(i) {
   i = Math.max(0, Math.min(els.length - 1, i));
   els.forEach((e, k) => { e.classList.toggle("on", k === i); e.classList.toggle("off", k < i); });
@@ -292,11 +332,12 @@ function go(i) {
   document.getElementById("back").style.visibility = i === 0 ? "hidden" : "visible";
   document.getElementById("back").textContent = t.back;
   document.getElementById("next").textContent = i === 0 ? t.start : i === els.length - 1 ? t.done : t.next;
+  if (els[i].querySelector("#ais")) { setAIs(B.ais || [], B.ai); send({action: "ais"}); }
   if (els[i].querySelector("#perms")) { setPerms(B.perms); send({action: "perms"}); }
 }
 document.getElementById("back").onclick = () => go(cur - 1);
 document.getElementById("next").onclick = () => cur === els.length - 1 ? send({action: "close"}) : go(cur + 1);
-document.addEventListener("keydown", e => { if (e.key === "ArrowRight" || e.key === "Enter") document.getElementById("next").click();
+document.addEventListener("keydown", e => { if (e.key === "ArrowRight" || (e.key === "Enter" && !document.activeElement.matches(".ai"))) document.getElementById("next").click();
   if (e.key === "ArrowLeft") go(cur - 1); if (e.key === "Escape") send({action: "close"}); });
 go(B.page || 0);
 </script>

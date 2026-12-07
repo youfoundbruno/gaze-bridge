@@ -18,7 +18,7 @@ from AppKit import (
     NSApp, NSApplication, NSBackingStoreBuffered, NSBitmapImageRep, NSColor, NSFont,
     NSImage, NSImageSymbolConfiguration, NSImageView, NSLocale, NSMakeRect, NSMenu, NSPasteboard, NSPasteboardNameDrag,
     NSMenuItem, NSPanel, NSProgressIndicator, NSScreen, NSStatusBar, NSTextField,
-    NSView, NSVisualEffectView, NSWindow, NSAnimationContext, NSFontWeightSemibold,
+    NSView, NSVisualEffectView, NSWindow, NSWorkspace, NSAnimationContext, NSFontWeightSemibold,
     NSFontWeightRegular, NSFontWeightBold, NSFontWeightMedium,
 )
 from Foundation import NSObject, NSData, NSURL
@@ -90,10 +90,10 @@ def ui_language() -> str:
 
 S = {
     "en": dict(
-        listening="Listening", listening_claude="Release ⌥ to send to Claude",
+        listening="Listening", listening_ai="Release ⌥ to send to {ai}", listening_field="Release the pinch to write it here",
         listening_cmd="Say a command — release ⌘ when done",
         transcribing="Transcribing", transcribing_sub="On this Mac, privately",
-        sent="Sent to Claude", pasted="Ready in Claude — review and send",
+        sent="Sent to {ai}", pasted="Ready in {ai} — review and send",
         nothing="Nothing sent", nothing_sub="I didn't hear anything",
         cancelled="Cancelled", done="Done", not_understood="Didn't catch that",
         imprecise_el="Not precise enough for an element", imprecise_win="Not precise enough for a window",
@@ -102,10 +102,22 @@ S = {
         closer="Come a little closer", closer_sub="Precision is best at your calibrated distance",
         back="Sit back a little", back_sub="You're closer than when you calibrated",
         usual="Back to your usual spot", usual_sub="Your head drifted from where you calibrated",
-        to_claude="Claude", command="Command",
+        thinking="Working out what you mean", thinking_sub="{ai} reads this window's buttons and fields",
+        confirm_click="Click “{what}”?", confirm_type="Write “{what}”?",
+        confirm_sub="Tap right ⌘ to do it  ·  or hold it and say “yes”",
+        changed="Not done", changed_sub="The window changed. Say it again",
+        ai_failed="{ai} couldn't answer", not_running="{ai} isn't open — message copied",
+        not_running_sub="Start it in Terminal, then try again or paste",
+        asking="{ai} is waiting for your answer", asking_sub="Answer it first. Your message is on the clipboard",
+        ai_chosen="Talking to {ai}", m_ai="Talk To", m_ai_none="No AI app found", terminal="Terminal",
+        m_mcp="Let AI Tools See What You Look At", m_mcp_other="Other Tools",
+        mcp_copied="Setup copied", mcp_copied_sub="Paste it in Terminal, or in your tool's MCP settings",
+        m_eyes="Eye Control", eyes_on="Eye Control on", eyes_off="Eye Control off",
+        eyes_off_sub="Your voice now acts on what's under the pointer",
+        m_voice_only="Voice only — camera off", m_hands_only="Following your hand",
         m_following="Following your gaze", m_paused="Paused", m_screen="Screen", m_precision="Precision",
         lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
-        m_talk="Hold right ⌥ to talk to Claude", m_cmd="Hold right ⌘ for a command",
+        m_talk="Hold right ⌥ to talk to {ai}", m_cmd="Hold right ⌘ for a command",
         m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Position Hints", m_cursor="Pointer Follows Gaze",
         m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…",
         m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
@@ -134,20 +146,20 @@ S = {
         ink_unreadable="Couldn't read that", ink_unreadable_sub="Try bigger letters, one word at a time",
         phone="On your iPhone's clipboard", phone_sub="Paste it on your phone",
         phone_nothing="Nothing to copy yet", phone_nothing_sub="Look at something on the Mac first",
-        gestures_on="Hand gestures on", gestures_sub="Point = wand  ·  pinch = click  ·  ✌️ = scroll  ·  palm = pause  ·  👍 = Return",
-        gestures_off="Hand gestures off", phone_on="Phone glance on",
+        gestures_on="Hand Control on", gestures_sub="Point = wand  ·  pinch = click  ·  ✌️ = scroll  ·  palm = pause  ·  👍 = Return",
+        gestures_off="Hand Control off", phone_on="Phone glance on",
         phone_on_sub="Look down at your phone to copy what you were reading",
         phone_off="Phone glance off", needs_cal="Calibrate first",
         paused="Paused", paused_sub="Show your open palm again to resume", resumed="Tracking again",
         clicked="Clicked", no_hands="Hand tracking unavailable",
-        m_write="Hold right ⇧ to write in the air", m_gestures="Hand Gestures",
-        m_phone="Glance at Phone to Copy", m_lab="Experiments",
+        m_write="Hold right ⇧ to write in the air", m_gestures="Hand Control",
+        m_phone="Glance at Phone to Copy",
         m_desk="Show Desk View", desk_view="Desk View",
         demo_on="Demo Mode on", demo_on_sub="The glow, wand, hints and camera now show in recordings",
         demo_off="Demo Mode off", demo_off_sub="Overlays are only on your screen again",
         desk_none="No Desk View camera", desk_none_sub="Use your iPhone as the Mac's webcam (Continuity Camera)",
         m_guide="Gesture Guide", m_coach="Show Hand Guide",
-        pose_wand="Wand", pose_grab="Dragging", pose_press="Click… hold 1 s to drag", pose_pinch="Pinch", pose_palm="Open palm", pose_vee="Two fingers",
+        pose_wand="Wand", pose_grab="Dragging", pose_talk="Listening", pose_press="Click… hold to drag or talk", pose_pinch="Pinch", pose_palm="Open palm", pose_vee="Two fingers",
         pose_point="Pointing", pose_fist="Fist", pose_hand="Hand", pose_none="Hand",
         hand_none="Hand not in view", hand_ok="Tracking well",
         hint_raise="Raise your hand in front of the camera", hint_right="Move your hand a little right",
@@ -157,6 +169,7 @@ S = {
         hint_away_face="Keep your hand away from your face",
         g_point="☝️  Point — wand: the pointer follows your hand",
         g_drag="🤏  Wand + quick pinch — click (twice = double click)  ·  hold 1 s — drag",
+        g_talk="🎙  Wand + pinch and hold a text field — speak, let go: it's written",
         g_tap="🤏  Quick pinch — click what your eyes selected",
         g_palm="✋  Open palm, hold 1 s — pause / resume",
         g_thumb="👍  Thumbs up — Return",
@@ -168,7 +181,7 @@ S = {
         airdrop="AirDrop", airdrop_sub="Pick your iPhone", airdrop_fail="AirDrop isn't available",
         m_airdrop="Show iPhone Drop Spot",
         wand_on="Wand", wand_sub="Point to move  ·  quick pinch = click  ·  hold 1 s = drag", wand_off="Wand off",
-        m_iphone="iPhone", m_open_iphone="Open iPhone Mirroring", m_touch="Touch iPhone in the Air",
+        m_open_iphone="Open iPhone Mirroring", m_touch="Touch iPhone in the Air",
         m_phone_mirror="Glance at Phone Opens Mirroring",
         mirroring="iPhone Mirroring", mirroring_sub="Your iPhone, on the Mac",
         touch_on="Air touch on your iPhone", touch_sub="Pinch to tap  ·  pinch and move to swipe",
@@ -177,10 +190,10 @@ S = {
         mirror_glance_off="Glance won't open Mirroring",
     ),
     "pt": dict(
-        listening="A ouvir", listening_claude="Solte o ⌥ para enviar ao Claude",
+        listening="A ouvir", listening_ai="Solte o ⌥ para enviar para {ai}", listening_field="Abra os dedos para escrever aqui",
         listening_cmd="Diga um comando — solte o ⌘ no fim",
         transcribing="A transcrever", transcribing_sub="Neste Mac, em privado",
-        sent="Enviado ao Claude", pasted="Pronto no Claude — reveja e envie",
+        sent="Enviado para {ai}", pasted="Pronto em {ai} — reveja e envie",
         nothing="Nada enviado", nothing_sub="Não ouvi nada",
         cancelled="Cancelado", done="Feito", not_understood="Não percebi",
         imprecise_el="Sem precisão para um elemento", imprecise_win="Sem precisão para uma janela",
@@ -189,10 +202,22 @@ S = {
         closer="Aproxime-se um pouco", closer_sub="A precisão é melhor à distância da calibração",
         back="Afaste-se um pouco", back_sub="Está mais perto do que na calibração",
         usual="Volte à posição habitual", usual_sub="A cabeça afastou-se de onde calibrou",
-        to_claude="Claude", command="Comando",
+        thinking="A perceber o que quer", thinking_sub="{ai} lê os botões e campos desta janela",
+        confirm_click="Clicar em “{what}”?", confirm_type="Escrever “{what}”?",
+        confirm_sub="Toque no ⌘ direito para fazer  ·  ou mantenha-o e diga “sim”",
+        changed="Não foi feito", changed_sub="A janela mudou. Diga outra vez",
+        ai_failed="{ai} não respondeu", not_running="{ai} não está aberto — mensagem copiada",
+        not_running_sub="Abra-o no Terminal e tente de novo, ou cole",
+        asking="{ai} está à espera da sua resposta", asking_sub="Responda primeiro. A mensagem está na área de transferência",
+        ai_chosen="A falar com {ai}", m_ai="Falar com", m_ai_none="Nenhuma app de IA encontrada", terminal="Terminal",
+        m_mcp="Mostrar às ferramentas de IA o que vê", m_mcp_other="Outras ferramentas",
+        mcp_copied="Configuração copiada", mcp_copied_sub="Cole no Terminal ou nas definições MCP da ferramenta",
+        m_eyes="Controlo com os olhos", eyes_on="Controlo com os olhos ligado", eyes_off="Controlo com os olhos desligado",
+        eyes_off_sub="A voz passa a agir no que está debaixo do ponteiro",
+        m_voice_only="Só voz — câmara desligada", m_hands_only="A seguir a mão",
         m_following="A seguir o olhar", m_paused="Em pausa", m_screen="Ecrã", m_precision="Precisão",
         lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
-        m_talk="Mantenha ⌥ direito para falar com o Claude", m_cmd="Mantenha ⌘ direito para um comando",
+        m_talk="Mantenha ⌥ direito para falar com {ai}", m_cmd="Mantenha ⌘ direito para um comando",
         m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Dicas de posição", m_cursor="Ponteiro segue o olhar",
         m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
@@ -222,20 +247,20 @@ S = {
         ink_unreadable="Não consegui ler", ink_unreadable_sub="Letras maiores, uma palavra de cada vez",
         phone="Na área de transferência do iPhone", phone_sub="Cole no telemóvel",
         phone_nothing="Ainda nada para copiar", phone_nothing_sub="Olhe primeiro para algo no Mac",
-        gestures_on="Gestos com a mão ativos", gestures_sub="Apontar = varinha  ·  pinça = clicar  ·  ✌️ = deslocar  ·  palma = pausa  ·  👍 = Enter",
-        gestures_off="Gestos desativados", phone_on="Olhar para o telemóvel ativo",
+        gestures_on="Controlo com a mão ligado", gestures_sub="Apontar = varinha  ·  pinça = clicar  ·  ✌️ = deslocar  ·  palma = pausa  ·  👍 = Enter",
+        gestures_off="Controlo com a mão desligado", phone_on="Olhar para o telemóvel ativo",
         phone_on_sub="Olhe para o telemóvel para copiar o que estava a ler",
         phone_off="Olhar para o telemóvel desativado", needs_cal="Calibre primeiro",
         paused="Em pausa", paused_sub="Mostre de novo a palma da mão para retomar", resumed="A seguir de novo",
         clicked="Clicado", no_hands="Seguimento das mãos indisponível",
-        m_write="Mantenha ⇧ direito para escrever no ar", m_gestures="Gestos com a mão",
-        m_phone="Olhar para o telemóvel copia", m_lab="Experiências",
+        m_write="Mantenha ⇧ direito para escrever no ar", m_gestures="Controlo com a mão",
+        m_phone="Olhar para o telemóvel copia",
         m_desk="Mostrar vista da secretária", desk_view="Vista da secretária",
         demo_on="Modo demo ligado", demo_on_sub="O brilho, a varinha, as dicas e a câmara aparecem nas gravações",
         demo_off="Modo demo desligado", demo_off_sub="As camadas voltam a aparecer só no seu ecrã",
         desk_none="Sem câmara de vista da secretária", desk_none_sub="Use o iPhone como câmara do Mac (Câmara de Continuidade)",
         m_guide="Guia de gestos", m_coach="Mostrar guia da mão",
-        pose_wand="Varinha", pose_grab="A arrastar", pose_press="Clique… mantenha 1 s para arrastar", pose_pinch="Pinça", pose_palm="Palma aberta", pose_vee="Dois dedos",
+        pose_wand="Varinha", pose_grab="A arrastar", pose_talk="A ouvir", pose_press="Clique… mantenha para arrastar ou falar", pose_pinch="Pinça", pose_palm="Palma aberta", pose_vee="Dois dedos",
         pose_point="A apontar", pose_fist="Punho", pose_hand="Mão", pose_none="Mão",
         hand_none="Mão fora de vista", hand_ok="A seguir bem",
         hint_raise="Levante a mão à frente da câmara", hint_right="Mova a mão um pouco para a direita",
@@ -245,6 +270,7 @@ S = {
         hint_away_face="Afaste a mão da cara",
         g_point="☝️  Apontar — varinha: o ponteiro segue a mão",
         g_drag="🤏  Varinha + pinça rápida — clique (duas = duplo clique)  ·  1 s — arrastar",
+        g_talk="🎙  Varinha + pinça mantida num campo de texto — fale, solte: fica escrito",
         g_tap="🤏  Pinça rápida — clicar no que os olhos selecionaram",
         g_palm="✋  Palma aberta 1 s — pausar / retomar",
         g_thumb="👍  Polegar para cima — Enter",
@@ -256,7 +282,7 @@ S = {
         airdrop="AirDrop", airdrop_sub="Escolha o seu iPhone", airdrop_fail="AirDrop indisponível",
         m_airdrop="Mostrar zona de envio para o iPhone",
         wand_on="Varinha", wand_sub="Aponte para mover  ·  pinça rápida = clique  ·  1 s = arrastar", wand_off="Varinha desligada",
-        m_iphone="iPhone", m_open_iphone="Abrir Espelhamento do iPhone", m_touch="Tocar no iPhone no ar",
+        m_open_iphone="Abrir Espelhamento do iPhone", m_touch="Tocar no iPhone no ar",
         m_phone_mirror="Olhar para o telemóvel abre o espelhamento",
         mirroring="Espelhamento do iPhone", mirroring_sub="O seu iPhone, no Mac",
         touch_on="Toque no ar no iPhone", touch_sub="Pinça para tocar  ·  pinça e mova para deslizar",
@@ -1114,6 +1140,31 @@ class DeskViewPanel(CameraPanel):
         return True
 
 
+# ============================================================== AI apps
+def ai_title(a):
+    return a.name if a.kind == "app" else f"{a.name} · {T('terminal')}"
+
+
+def ai_icon(a, size):
+    """The app's own icon; tools in a terminal get Terminal's."""
+    path = a.path if a.kind == "app" else "/System/Applications/Utilities/Terminal.app"
+    img = NSWorkspace.sharedWorkspace().iconForFile_(path or "/Applications").copy()
+    img.setSize_((size, size))
+    return img
+
+
+def ai_icon_uri(a):
+    from AppKit import NSBitmapImageRep, NSGraphicsContext
+    rep = NSBitmapImageRep.alloc().initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel_(
+        None, 64, 64, 8, 4, True, False, "NSCalibratedRGBColorSpace", 0, 0)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.setCurrentContext_(NSGraphicsContext.graphicsContextWithBitmapImageRep_(rep))
+    ai_icon(a, 64).drawInRect_(NSMakeRect(0, 0, 64, 64))
+    NSGraphicsContext.restoreGraphicsState()
+    png = rep.representationUsingType_properties_(4, None)
+    return "data:image/png;base64," + base64.b64encode(bytes(png)).decode()
+
+
 # ============================================================== menu bar
 class MenuController(NSObject):
     def initWithApp_(self, app):
@@ -1124,6 +1175,9 @@ class MenuController(NSObject):
     def menuNeedsUpdate_(self, menu):
         self.app.refresh_menu()
 
+    def toggleEyes_(self, s): self.app.cmd("eyes")
+    def chooseAI_(self, s): self.app.cmd("ai:" + str(s.representedObject()))
+    def copyMcp_(self, s): self.app.cmd("mcp:" + str(s.representedObject()))
     def toggleGlow_(self, s): self.app.cmd("glow")
     def toggleHints_(self, s): self.app.cmd("hints")
     def toggleFollow_(self, s): self.app.cmd("glow_follow")
@@ -1169,6 +1223,12 @@ class MenuBar:
             m.addItem_(it)
             return it
 
+        def submenu(it):
+            sub = NSMenu.alloc().initWithTitle_(it.title())
+            sub.setAutoenablesItems_(False)
+            it.setSubmenu_(sub)
+            return sub
+
         self.header = add("Gaze Bridge", enabled=False)
         self.header.setAttributedTitle_(__import__("Foundation").NSAttributedString.alloc().initWithString_attributes_(
             "Gaze Bridge", {"NSFont": NSFont.systemFontOfSize_weight_(13, NSFontWeightBold)}))
@@ -1176,31 +1236,34 @@ class MenuBar:
         self.detail = add("", enabled=False, icon="scope")
         self.i_stop = add(T("m_turn_off"), "toggleStop:", icon="video.slash")
         m.addItem_(NSMenuItem.separatorItem())
-        add(T("m_talk"), enabled=False, icon="waveform")
+        self.talk = add("", enabled=False, icon="waveform")
         add(T("m_cmd"), enabled=False, icon="command")
-        add(T("m_write"), enabled=False, icon="hand.draw")
+        self.ai_menu = submenu(add(T("m_ai"), icon="bubble.left.and.text.bubble.right"))
+        self.ai_shown = None
         m.addItem_(NSMenuItem.separatorItem())
-        self.i_glow = add(T("m_glow"), "toggleGlow:", icon="sparkles")
-        self.i_follow = add(T("m_follow"), "toggleFollow:", icon="circle.dotted.circle")
-        self.i_follow.setIndentationLevel_(1)
-        self.i_bold = add(T("m_bold"), "toggleBold:", icon="scope")
-        self.i_hints = add(T("m_hints"), "toggleHints:", icon="figure.seated.side")
-        self.i_cursor = add(T("m_cursor"), "toggleCursor:", icon="cursorarrow.motionlines")
-        self.i_scroll = add(T("m_scroll"), "toggleScroll:", icon="arrow.up.and.down.text.horizontal")
-        self.i_camera = add(T("m_camera"), "toggleCamera:", icon="camera")
-        self.i_desk = add(T("m_desk"), "toggleDesk:", icon="rectangle.and.hand.point.up.left")
-        self.i_demo = add(T("m_demo"), "toggleDemo:", icon="record.circle")
+
+        self.i_eyes = add(T("m_eyes"), "toggleEyes:", icon="eye")
+        self.eye_items = [
+            glow := add(T("m_glow"), "toggleGlow:", icon="sparkles"),
+            follow := add(T("m_follow"), "toggleFollow:", icon="circle.dotted.circle"),
+            bold := add(T("m_bold"), "toggleBold:", icon="scope"),
+            hints := add(T("m_hints"), "toggleHints:", icon="figure.seated.side"),
+            cursor := add(T("m_cursor"), "toggleCursor:", icon="cursorarrow.motionlines"),
+            scroll := add(T("m_scroll"), "toggleScroll:", icon="arrow.up.and.down.text.horizontal"),
+            phone := add(T("m_phone"), "togglePhone:", icon="iphone.gen3"),
+            mirror := add(T("m_phone_mirror"), "togglePhoneMirror:", icon="eyes"),
+            add(T("m_recenter"), "recenter:", icon="scope"),
+            add(T("m_recal"), "recalibrate:", icon="circle.grid.3x3"),
+        ]
+        self.i_glow, self.i_follow, self.i_bold, self.i_hints = glow, follow, bold, hints
+        self.i_cursor, self.i_scroll, self.i_phone, self.i_phone_mirror = cursor, scroll, phone, mirror
         m.addItem_(NSMenuItem.separatorItem())
-        lab = add(T("m_lab"), enabled=False)
-        lab.setAttributedTitle_(__import__("Foundation").NSAttributedString.alloc().initWithString_attributes_(
-            T("m_lab").upper(), {"NSFont": NSFont.systemFontOfSize_weight_(10.5, NSFontWeightSemibold),
-                                 "NSColor": NSColor.secondaryLabelColor()}))
-        self.i_gestures = add(T("m_gestures"), "toggleGestures:", icon="hand.pinch")
-        self.i_coach = add(T("m_coach"), "toggleCoach:", icon="hand.raised.square")
+
+        self.i_gestures = add(T("m_gestures"), "toggleGestures:", icon="hand.point.up.left")
         guide = add(T("m_guide"), icon="list.bullet.rectangle")
-        sub = NSMenu.alloc().initWithTitle_(T("m_guide"))
-        sub.setAutoenablesItems_(False)
-        for icon, key in (("hand.point.up.left", "g_point"), ("hand.pinch", "g_drag"), ("hand.tap", "g_tap"),
+        sub = submenu(guide)
+        for icon, key in (("hand.point.up.left", "g_point"), ("hand.pinch", "g_drag"), ("mic", "g_talk"),
+                          ("hand.tap", "g_tap"),
                           ("hand.raised.fingers.spread", "g_palm"), ("hand.thumbsup", "g_thumb"),
                           ("arrow.up.and.down", "g_vee"), ("arrow.left.and.right", "g_swipe"),
                           ("iphone.gen3.radiowaves.left.and.right", "g_drop"), ("hand.draw", "g_write")):
@@ -1208,27 +1271,53 @@ class MenuBar:
             it.setEnabled_(False)
             it.setImage_(symbol(icon, 13, NSFontWeightRegular))
             sub.addItem_(it)
-        guide.setSubmenu_(sub)
-        self.i_phone = add(T("m_phone"), "togglePhone:", icon="iphone.gen3")
+            if key == "g_tap":
+                self.i_tap = it
+        self.i_coach = add(T("m_coach"), "toggleCoach:", icon="hand.raised.square")
+        self.i_touch = add(T("m_touch"), "toggleTouch:", icon="hand.point.up.left")
+        self.hand_items = [guide, self.i_coach, self.i_touch, add(T("m_write"), enabled=False, icon="hand.draw")]
+        for it in self.eye_items + self.hand_items:
+            it.setIndentationLevel_(1)
+        self.i_follow.setIndentationLevel_(2)
+        self.eye_items.append(self.i_tap)         # a pinch clicks what your eyes selected
         m.addItem_(NSMenuItem.separatorItem())
-        hdr = add(T("m_iphone"), enabled=False)
-        hdr.setAttributedTitle_(__import__("Foundation").NSAttributedString.alloc().initWithString_attributes_(
-            T("m_iphone").upper(), {"NSFont": NSFont.systemFontOfSize_weight_(10.5, NSFontWeightSemibold),
-                                    "NSColor": NSColor.secondaryLabelColor()}))
+
         add(T("m_open_iphone"), "openIPhone:", icon="iphone.gen3.radiowaves.left.and.right")
         self.i_drop = add(T("m_airdrop"), "toggleDrop:", icon="square.and.arrow.down.on.square")
-        self.i_touch = add(T("m_touch"), "toggleTouch:", icon="hand.point.up.left")
-        self.i_phone_mirror = add(T("m_phone_mirror"), "togglePhoneMirror:", icon="eyes")
-        m.addItem_(NSMenuItem.separatorItem())
-        add(T("m_recenter"), "recenter:", icon="scope")
-        add(T("m_recal"), "recalibrate:", icon="circle.grid.3x3")
+        self.i_camera = add(T("m_camera"), "toggleCamera:", icon="camera")
+        self.i_desk = add(T("m_desk"), "toggleDesk:", icon="rectangle.and.hand.point.up.left")
+        self.i_demo = add(T("m_demo"), "toggleDemo:", icon="record.circle")
         self.i_pause = add(T("m_pause"), "togglePause:", icon="pause.circle")
         m.addItem_(NSMenuItem.separatorItem())
+        mcp = submenu(add(T("m_mcp"), icon="link"))
+        for tool, name in (("claude", "Claude Code"), ("codex", "Codex"), ("other", T("m_mcp_other"))):
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(name, "copyMcp:", "")
+            it.setTarget_(self.ctrl)
+            it.setRepresentedObject_(tool)
+            mcp.addItem_(it)
         self.i_login = add(T("m_login"), "toggleLogin:", icon="power.circle") if APP_PATH else None
         add(T("m_howto"), "howto:", icon="questionmark.circle")
         add(T("m_quit"), "quit:", "q", icon="power")
         self.item.setMenu_(m)
         self.menu = m
+
+    def set_ais(self, ais, chosen):
+        """The "Talk To" submenu: what's installed, with the chosen one ticked."""
+        if self.ai_shown == (ais, chosen):
+            return
+        self.ai_shown = (list(ais), chosen)
+        self.ai_menu.removeAllItems()
+        for a in ais:
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(ai_title(a), "chooseAI:", "")
+            it.setTarget_(self.ctrl)
+            it.setRepresentedObject_(a.id)
+            it.setState_(1 if a == chosen else 0)
+            it.setImage_(ai_icon(a, 16))
+            self.ai_menu.addItem_(it)
+        if not ais:
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(T("m_ai_none"), None, "")
+            it.setEnabled_(False)
+            self.ai_menu.addItem_(it)
 
     def set_icon(self, state):
         name = {"idle": "eye", "listening": "waveform.circle.fill", "busy": "ellipsis.circle",
@@ -1297,14 +1386,25 @@ class Onboarding:
             "person": ("figure.seated.side.right", ("#0a84ff",)),
             "phone": ("iphone.gen3", ("#0a84ff",)),
             "hand": ("hand.draw.fill", ("#0a84ff",)),
+            "chat": ("bubble.left.and.text.bubble.right.fill", ("#0a84ff",)),
             "pinch": ("hand.pinch.fill", ("#30d158",)),
         }.items()}
         boot = dict(lang=ui_language(), icons=icons, page=page, perms=self.app.permissions(),
-                    launcher=self.app.launcher_name())
+                    launcher=self.app.launcher_name(), ais=self.ais(), ai=self.app.st.ai.id if self.app.st.ai else None)
         html = html.replace("/*BOOT*/", "window.BOOT = " + json.dumps(boot) + ";")
         self.web.loadHTMLString_baseURL_(html, None)
         NSApp.activateIgnoringOtherApps_(True)
         self.win.makeKeyAndOrderFront_(None)
+
+    def ais(self):
+        self.app.st.find_ais()
+        return [dict(id=a.id, name=a.name, kind=a.kind, icon=ai_icon_uri(a)) for a in self.app.st.ais]
+
+    def update_ais(self):
+        ais = self.ais()
+        chosen = self.app.st.ai
+        js = f"window.setAIs && setAIs({json.dumps(ais)}, {json.dumps(chosen.id if chosen else None)})"
+        self.web.evaluateJavaScript_completionHandler_(js, None)
 
     def update_perms(self):
         js = "window.setPerms && setPerms(" + json.dumps(self.app.permissions()) + ")"

@@ -3,14 +3,14 @@
 **Control your Mac with your eyes, your voice and your hands — using only the webcam.**
 
 Look at something and talk about it: Gaze Bridge works out what "this" means and tells
-Claude, or does it for you ("click this", "scroll down", "pin this note"). Point a finger
+the AI you choose, or does it for you ("click this", "scroll down", "pin this note"). Point a finger
 and your hand becomes a wand that drives the pointer across every screen. Everything
 runs on your Mac: no video or audio leaves it.
 
 | Eyes + voice | Hands: the wand |
 |---|---|
 | ![Look at something, hold ⌥ and talk](docs/demo-gaze.gif) | ![Point to drive the pointer, pinch to click, hold to drag](docs/demo-wand.gif) |
-| A soft glow follows your gaze and snaps onto the window or element you settle on. Hold **right ⌥** to ask Claude about it, or **right ⌘** for a command. | Point with your index finger: the pointer follows your hand over every display. A quick pinch clicks; pinch and hold 1 s to drag. |
+| A soft glow follows your gaze and snaps onto the window or element you settle on. Hold **right ⌥** to ask your AI about it, or **right ⌘** for a command. | Point with your index finger: the pointer follows your hand over every display. A quick pinch clicks; pinch and hold 1 s to drag. |
 
 <sub>The demos are illustrations drawn in the app's own visual style (`docs/make_demo.py`).
 To record the real thing, turn on **Demo Mode (Show in Recordings)** in the menu bar.</sub>
@@ -20,20 +20,25 @@ To record the real thing, turn on **Demo Mode (Show in Recordings)** in the menu
 - **Gaze tracking from the webcam** — MediaPipe face and iris landmarks, a per-screen
   calibrated model, head-pose fusion and multi-display support. It knows how precise it
   is right now and acts at the **screen**, **window** or **element** level accordingly.
-- **Look and talk to Claude** — hold right ⌥, speak (any language, transcribed on-device
-  with Whisper on MLX), let go: Claude gets your words plus what you were looking at
+- **Two modes, together or alone** — **Eye Control** and **Hand Control**, each with one
+  switch in the menu. Turn one off and its options disappear. With both off the camera is
+  off too, and your voice acts on what's under the mouse pointer.
+- **Talk to the AI you choose** — Claude, ChatGPT, Codex, Cursor, Antigravity, Grok, T3 Code
+  and others, or a tool running in Terminal or iTerm such as Claude Code or Codex. Hold right ⌥, speak (any language, transcribed on-device
+  with Whisper on MLX), let go: it gets your words plus what you were looking at
   (app, window, element, text, URL and a marked screenshot).
 - **Voice commands** — hold right ⌘: "click", "double click", "scroll down", "focus",
-  "type …", "send", "pin".
-- **Hand gestures** — the wand (point, pinch to click, hold to drag, even files between
-  screens or onto your iPhone), V-sign scroll, open palm to pause, thumbs up for Return,
+  "type …", "send", "pin". Say it your own way ("get rid of this email") and your AI works
+  out what to do, then asks you before it clicks or writes.
+- **Hand Control** — the wand (point, pinch to click, hold to drag, even files between
+  screens or onto your iPhone), V-sign scroll, open palm to pause, thumbs up for Return, pinch and hold a text field to dictate into it,
   swipe to switch Spaces, and **air writing** (hold right ⇧ and write with your finger).
-- **iPhone** — glance down at your phone to copy what you were reading; control iPhone
+- **iPhone** — control iPhone
   Mirroring with your hand and voice; AirDrop by dropping on a "Send to iPhone" spot.
 - **A native menu bar app** — Liquid Glass status pills, onboarding, live permission
   checks, a hand guide, camera and Desk View panels, Demo Mode and Open at Login.
-- **Claude Code integration** — an MCP server (`get_gaze_target`, `get_gaze_history`,
-  `gaze_control`) so Claude can look up what you mean by "this".
+- **Works with your AI tools** — a built-in MCP server (`get_gaze_target`, `get_gaze_history`,
+  `gaze_control`) so Claude Code, Codex, Cursor and others can look up what you mean by "this".
 
 ```
 webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► smoothing ─► fixations
@@ -41,7 +46,7 @@ webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► 
           macOS Accessibility: app / window / element / text / URL  ◄───────┤
           screenshot crop with a ring at the gaze point              ◄──────┘
                                    │
-            local HTTP (127.0.0.1:47800) ─► MCP server "gaze" ─► Claude Code
+            local HTTP (127.0.0.1:47800) ─► MCP server "gaze" ─► your AI tool
 ```
 
 ## Requirements
@@ -134,7 +139,7 @@ calibration error, how far your head is from where you calibrated, how far you'r
 turned away, and how much the gaze is jittering. From that it decides how much it can
 claim:
 
-| level | when | what's selected | what Claude gets |
+| level | when | what's selected | what your AI gets |
 |---|---|---|---|
 | **element** | facing the calibrated screen, head in place, steady (±160 pt or better) | the element under the glow | element details + close-up + full screen |
 | **window** | less precise (up to ±450 pt) | the window you're looking at (bold outline) | window name/URL + window screenshot + full screen, and a note to ask if unclear |
@@ -149,7 +154,7 @@ claim:
   `--no-guidance`.
 - **No jumping:** an element stays selected for at least 2 seconds. While you hold a voice
   key, the selection and glow freeze, and what's highlighted when you press is exactly
-  what Claude or the command acts on.
+  what your AI or the command acts on.
 - **Tuning:** `--element-radius`, `--window-radius` and `--conf-scale` (lower = bolder).
 
 ### What you see
@@ -215,30 +220,31 @@ hidden while you calibrate.
 
 ## The menu bar app
 
-Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. It also has switches for the glow, position hints, pointer, edge scrolling and the camera panel, plus Recenter, Recalibrate, Pause and Quit.
+Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk To** picks your AI. **Eye Control** and **Hand Control** are the two main switches, each with its own options underneath.
 
-- **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions with live status, and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
+- **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions with live status, the AI apps found on your Mac (click the one to use), and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
 - **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear at the bottom.
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
-- **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to Claude.
+- **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to your AI.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
 - **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. It stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -s 'localhost:47800/menu?cmd=stop'` toggles it.
 - **Open at Login** (app only): starts Gaze Bridge when you log in. It's on after the first launch; switch it off in the menu.
 
-## Experiments: hands and phone
+## Hand Control and phone
 
 All of these use the same webcam and stay on your Mac.
 
-- **Write in the air:** hold **right ⇧**. A glass writing pad appears. Pinch your thumb and index finger to put the pen down, write, and open your fingers to lift it. When you let go of ⇧, Apple's on-device handwriting recognition reads it and types the text where your cursor is. Big letters, one or two words at a time, work best. `--write-key none` turns it off.
-- **Hand gestures** (menu → Hand Gestures, or `--gestures`):
+- **Write in the air** (needs Hand Control): hold **right ⇧**. A glass writing pad appears. Pinch your thumb and index finger to put the pen down, write, and open your fingers to lift it. When you let go of ⇧, Apple's on-device handwriting recognition reads it and types the text where your cursor is. Big letters, one or two words at a time, work best. `--write-key none` turns it off.
+- **Hand Control** (menu → Hand Control, or `--gestures`):
   - **point** with your index finger to turn on the **wand**: the real pointer follows your hand across every screen;
   - with the wand on, a quick **pinch** (under 1 s) clicks, and two or three quick pinches are a **double or triple click** on the same spot. **Pinch and hold** 1 s, then move and release, to drag. You can drag files and windows between screens, or onto iPhone Mirroring;
+  - **pinch and hold still on a text field** to talk: what you say is written there when you let go. Move your hand while holding to drag (select text) instead. Password fields are left alone;
   - a quick **pinch** without the wand clicks the element your eyes selected;
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - an **open palm** held for a second pauses or resumes;
-  - a **thumbs up** 👍 presses Return;
+  - a **thumbs up** 👍 presses Return in the app in front, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
   - an **open hand swiped** quickly sideways switches desktop (Space).
-- **iPhone Mirroring** (not available in the EU):
+- **iPhone Mirroring** (needs Hand Control for touch; not available in the EU):
   - while it's in front, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe;
   - voice commands (right ⌘): "home", "app switcher", "open Messages on iPhone", "type …";
   - air writing is typed straight into the phone.
@@ -247,9 +253,11 @@ All of these use the same webcam and stay on your Mac.
 - **Camera and Desk View:** "Show Camera" opens a live view of the tracking camera on the screen you're looking at, with your irises and your hand box marked. "Show Desk View" shows the top-down desk picture when a Desk View camera exists: an iPhone used as the Mac's webcam (Continuity Camera), or a Mac with a Center Stage camera. A regular built-in camera like the MacBook Pro's can't see the desk.
 - **Position hints** ("Come a little closer") now appear at the top of the screen you're looking at, just under the status pill.
 - **Calmer visuals:** turn off "Glow Follows Your Eyes" to keep only the element, window or screen highlight. "Bolder Element Selection" picks single elements at lower confidence. All menu settings are remembered.
-- **Glance at your phone** (menu → Glance at Phone to Copy, or `--phone-glance`): look down past your screens for about a second, and the last thing you looked at (text and screenshot) goes onto the clipboard. With Universal Clipboard (same Apple Account, Handoff on) you can paste it on your iPhone. It learns what "below the screens" means from your calibration.
 
-## Connect Claude Code
+## Connect your AI tools (MCP)
+
+In the menu, **Let AI Tools See What You Look At** copies the setup for Claude Code, Codex or
+any other MCP tool. From source, for Claude Code:
 
 ```bash
 claude mcp add --scope user gaze -- "$PWD/.venv/bin/python" "$PWD/gazebridge/mcp_server.py"
@@ -261,10 +269,10 @@ Run this from this folder, then start a new session. It adds three tools:
   screenshot.
 - `get_gaze_history`: your recent glances, for "compare these two".
 - `gaze_control`: `pin`, `recalibrate`, `recenter`, `cursor_on`, `cursor_off`,
-  `scroll_on`, `scroll_off`, `overlay`, `status`. You can just say "Claude,
-  recalibrate".
+  `scroll_on`, `scroll_off`, `overlay`, `status`. You can just say
+  "recalibrate my eyes".
 
-The server's instructions tell Claude to look up your gaze whenever you point at
+The server's instructions tell the tool to look up your gaze whenever you point at
 something without naming it.
 
 ## Look and talk (push-to-talk)
@@ -274,14 +282,22 @@ any other language. Let go when you're done. The tracker then:
 1. captures a close-up of where you were looking, plus the whole screen, both marked
    with a red ring;
 2. transcribes what you said on your Mac with Whisper (MLX on Apple Silicon);
-3. focuses Claude's message box, pastes both images and the message, and sends it.
-   If Claude isn't open, nothing is pasted anywhere: your message is put on the clipboard.
+3. focuses your AI's message box, pastes both images and the message, and sends it.
+   If the app isn't there, nothing is pasted anywhere: your message is put on the clipboard.
+
+- **In a code editor** (Cursor, Antigravity, Windsurf, T3 Code) it only pastes into the chat
+  box, so open the chat panel first. If it can't find the box, the message is on the clipboard.
+- **In Terminal or iTerm** it finds the tab where the tool is running and sends one line, with
+  the screenshots as file paths. It never pastes at a shell prompt, or while the
+  tool is asking you to allow something. macOS asks once for
+  permission to control Terminal.
 
 The message includes the app, window, element, URL and nearby text.
 
 | | |
 |---|---|
 | **Hold Right Command** | Say a short command about what you're looking at: "clica / click", "clique duplo / double click", "desce / scroll down" (add "muito" or "a lot" for more), "sobe / up", "foca / focus" (bring that window forward), "escreve … / type …", "envia / send" (presses Return), "marca / pin", "recentrar", "recalibrar". |
+| **…or say it your own way** | "Get rid of this email", "procura faturas de novembro". Your AI picks the button or writes the text, and a pill shows what it wants to do. **Tap Right Command** (or hold it and say "yes / sim") to go ahead; ignore it and nothing happens. Scrolling and focusing happen at once. It takes a few seconds, and needs Claude Code or Codex installed and signed in; other AIs get your request as a message. |
 | **Press any other key while holding** | Cancels, so shortcuts like ⌥E keep working. |
 | **Say "cancelar / cancel"** | Sends nothing. |
 
@@ -294,7 +310,7 @@ The message includes the app, window, element, URL and nearby text.
 - **Microphone:** virtual microphones such as ManyCam are skipped. The built-in mic is
   used unless you pass `--mic "name"`.
 - Useful options: `--no-auto-send` (paste so you can review, then say "envia"),
-  `--ask-key fn`, `--target-app com.apple.Terminal` (send to Claude Code in Terminal),
+  `--ask-key fn`, `--target-app <bundle id>` (an app that isn't in the Talk To menu),
   `--no-voice`.
 - **Starting by voice instead of a key:** add a Voice Control phrase (for example "hey
   Claude") that runs a Shortcut with `curl -s localhost:47800/ask`. It then listens
@@ -341,9 +357,12 @@ From a terminal, the same commands are `./gazectl status|target|pin|recenter|cal
 
 ## Privacy
 
-Video, audio and transcripts stay on your Mac. Nothing is sent anywhere unless you send
-it to Claude yourself (push-to-talk pastes into Claude's message box) or Claude asks the
-local MCP server for your gaze target. The local server only answers tools on your Mac
+Video and audio stay on your Mac. What you say goes to the AI you chose in two cases: when
+you talk to it (your words, what you were looking at and screenshots), and when you give a
+command in your own words (your words plus the window's title and the names of its buttons and
+fields, no screenshot). For commands the AI runs locked down (read-only, no web access), can only pick
+from a short list of actions, and can't click or write until you confirm. AI tools you connect
+can also ask the local MCP server for your gaze target. The local server only answers tools on your Mac
 (curl, Shortcuts, the MCP server) and refuses requests from web pages. Calibration and settings live in `~/.gaze-bridge/`.
 
 ## Project layout
@@ -356,7 +375,8 @@ local MCP server for your gaze target. The local server only answers tools on yo
 | `gazebridge/glow.py` | the gaze glow and highlights (Core Animation) |
 | `gazebridge/voice.py`, `actions.py` | push-to-talk, Whisper, commands |
 | `gazebridge/iphone.py` | iPhone Mirroring control |
-| `gazebridge/mcp_server.py` | MCP server for Claude Code |
+| `gazebridge/mcp_server.py` | MCP server for AI tools |
+| `gazebridge/ai.py` | finds your AI apps, reaches terminal tabs, turns requests into actions |
 | `app/` | launcher, icon, build and release scripts |
 | `docs/` | README demos and the script that draws them |
 

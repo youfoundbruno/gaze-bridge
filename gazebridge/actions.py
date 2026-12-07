@@ -1,12 +1,14 @@
-"""Look + talk.
+"""Look (or point) + talk.
 
 Hold the "ask" key (Right Option): what you look at is captured (close-up + whole
 screen + accessibility details), you speak in any language, and the transcript plus
-that context is pasted into Claude and sent.
+that context goes to the AI you chose (see ai.py).
 
-Hold the "command" key (Right Command): say a short command in Portuguese or English
-("clica", "desce", "foca esta janela", "click", "scroll up", "escreve olá") and it is
-done on whatever you are looking at.
+Hold the "command" key (Right Command): say what you want done with what you look at.
+Plain commands ("click", "desce", "type hello") happen at once; anything vaguer is
+worked out by your AI. What it wants to click or type waits for your OK: tap the key.
+
+Pinch and hold the wand on a text field: what you say is written there.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from . import macos
+from . import ai, macos
 from .voice import Recorder, Transcriber, sound
 
 CANCEL_WORDS = {"cancel", "cancela", "cancelar", "esquece", "nevermind", "never mind", "deixa"}
@@ -25,7 +27,7 @@ CANCEL_WORDS = {"cancel", "cancela", "cancelar", "esquece", "nevermind", "never 
 def normalize(t: str) -> str:
     t = unicodedata.normalize("NFKD", t.lower())
     t = "".join(c for c in t if not unicodedata.combining(c))
-    return re.sub(r"[^\w\s]", " ", t).strip()
+    return " ".join(re.sub(r"[^\w\s]", " ", t).split())
 
 
 # iPhone (through macOS iPhone Mirroring). Checked before the Mac commands.
@@ -50,6 +52,29 @@ COMMANDS = [
 ]
 
 
+# Said exactly like this (give or take "please" or "here"), a command needs no AI.
+_TAIL = r"(?: (?:please|por favor|here|aqui|this|isto|that|it|now|agora))*"
+QUICK = [
+    ("double", r"(?:double click|duplo clique|clique duplo|clica duas vezes)"),
+    ("click", r"(?:click|clica|clique|clicar|press|carrega)"),
+    ("scroll_down", r"(?:scroll |go )?(?:down|desce|para baixo)(?: a lot| muito| bastante)?"),
+    ("scroll_up", r"(?:scroll |go )?(?:up|sobe|para cima)(?: a lot| muito| bastante)?"),
+    ("focus", r"(?:focus|foca)"),
+    ("pin", r"(?:pin|marca)"),
+    ("send", r"(?:send|envia|enter|return)"),
+    ("recenter", r"(?:recenter|recentra|recentrar)"),
+    ("recalibrate", r"(?:recalibrate|recalibra|recalibrar)"),
+]
+YES = {"yes", "sim", "ok", "okay", "do it", "faz", "confirm", "confirma"}
+CONFIRM_S = 12
+
+
+def quick_command(t: str) -> str | None:
+    if re.match(COMMANDS[0][1], t):      # "type …": the words themselves, no AI needed
+        return "type"
+    return next((name for name, rx in QUICK if re.fullmatch(rx + _TAIL, t)), None)
+
+
 class VoiceController:
     def __init__(self, st, ax, args, log, take_crop, make_pin):
         self.st, self.ax, self.args, self.log = st, ax, args, log
@@ -62,6 +87,9 @@ class VoiceController:
         self._started = threading.Event()   # begin() has finished, one way or the other
         self._failed = False
         self.snapshot = None
+        self.mode = None
+        self._typed_in = None               # the app that got the last dictated text
+        self._pending = None                # (until, what to do): waiting for the user's OK
         self.shots = Path(args.home) / "shots"
 
     # ------------------------------------------------------------- UI helpers
@@ -87,12 +115,14 @@ class VoiceController:
         self._failed = False
         with self._state:
             self._recording = True
+            if mode != "command":           # "yes" may still be coming for a command
+                self._pending = None
         try:
             self.mode = mode
             gx, gy, level, sel = self._target()
             self.st.ui_queue.put(("lock", True))      # freeze the selection while you speak
             self.snapshot = {"x": gx, "y": gy, "level": level, "selection": sel,
-                             "radius": self.st.conf.radius, "ready": threading.Event()}
+                             "radius": self.st.conf.radius, "pointer": self.st.pointer_mode(), "ready": threading.Event()}
             threading.Thread(target=self._capture, args=(self.snapshot, mode), daemon=True).start()
             self.rec.start(until_silence=until_silence)
             sound("Tink")
@@ -122,6 +152,8 @@ class VoiceController:
     def _target(self):
         """What you mean: the visibly selected element/window if there is one,
         otherwise the gaze point at the current confidence level."""
+        if self.st.pointer_mode():           # the wand, or no eye control: the pointer says what
+            return (*macos.mouse_location(), "element", None)
         sel = self.st.selected
         if sel is not None:
             kind, f, info = sel
@@ -164,7 +196,9 @@ class VoiceController:
                 self.hud("nothing")
                 return
             if mode == "claude":
-                self._send_to_claude(text, lang)
+                self._send(text, lang)
+            elif mode == "dictate":
+                self._dictate(text)
             else:
                 self._run_command(text)
         except Exception as e:
@@ -208,7 +242,7 @@ class VoiceController:
             self.log("capture error:", repr(e))
         snap["ready"].set()
 
-    # ------------------------------------------------------------- Claude
+    # ------------------------------------------------------------- the AI you talk to
     def compose(self, text, lang, snap) -> str:
         info = snap.get("info") or {}
         level = snap.get("level", "element")
@@ -236,7 +270,8 @@ class VoiceController:
         where = " › ".join(p for p in [info.get("app"), info.get("window_title"),
                                         f'{info.get("role_description") or info.get("role") or "element"}'
                                         + (f' "{what[:80]}"' if what else "")] if p)
-        lines = [text, "", f"[gaze] I was looking at: {where} (selected element, {acc})"]
+        lines = [text, "", f"[gaze] I was {'pointing' if snap.get('pointer') else 'looking'} at: {where}"
+                 + ("" if snap.get("pointer") else f" (selected element, {acc})")]
         if info.get("url"):
             lines.append(f"[gaze] URL: {info['url']}")
         near = info.get("nearby_text") or info.get("contained_text")
@@ -250,12 +285,19 @@ class VoiceController:
                          f"webcam accuracy about ±3 cm. Spoken language: {lang or '?'}.")
         return "\n".join(lines)
 
-    def _send_to_claude(self, text, lang):
+    def _send(self, text, lang):
         snap = self.snapshot
         snap["ready"].wait(6)
         msg = self.compose(text, lang, snap)
-        app = self.args.target_app
-        found = self.ax.call({"cmd": "focus_composer", "bundle": app}).get("result")
+        who = self.st.ai
+        if who is None:
+            return self._not_sent(msg, "no AI app found")
+        if who.kind == "cli":
+            return self._send_to_terminal(who, text, msg)
+        app = who.bundle
+        found = self.ax.call({"cmd": "focus_composer", "bundle": app, "strict": who.strict}).get("result")
+        if who.strict and not found:        # a code editor: never paste into a file or its terminal
+            return self._not_sent(msg, f"couldn't find the chat box in {who.name}")
         if not macos.wait_front(app):       # never paste screenshots into some other app
             return self._not_sent(msg, f"{app} isn't in front")
         time.sleep(0.25)
@@ -274,13 +316,66 @@ class VoiceController:
         self.hud("sent" if send else "pasted", text=text)
         self.log("sent:" if send else "pasted, not sent:", msg.splitlines()[0][:80])
 
-    def _not_sent(self, msg, why):
+    def _send_to_terminal(self, who, text, msg):
+        """Into the tab where the tool is running; the screenshots go as file paths."""
+        line = ai.one_line(msg)
+        try:
+            tab = ai.open_terminal_tab(who)
+        except Exception as e:
+            return self._not_sent(line, f"Terminal didn't answer: {e}")
+        if not tab:
+            return self._not_sent(line, f"{who.name} isn't running in Terminal or iTerm", "not_running")
+        app, tty = tab
+        ready = lambda: macos.frontmost_app() == app and ai.still_there(who, app, tty)
+        if not macos.wait_front(app) or not ready():
+            return self._not_sent(line, f"{who.name}'s tab isn't in front")
+        before = ai.visible_text(app)
+        if ai.is_asking(before):            # Return would answer its question for you
+            return self._not_sent(line, f"{who.name} is waiting for an answer", "asking")
+        if not macos.paste_items([("text", line)], only_in=app):
+            return self._not_sent(line, f"{who.name}'s tab isn't in front")
+        send = False
+        if self.args.auto_send:
+            time.sleep(0.4)
+            after = ai.visible_text(app)
+            send = ai.arrived(before, after, line) and not ai.is_asking(after.replace(line, ""))
+            if not ready():
+                return self._not_sent(line, f"{who.name}'s tab isn't in front any more")
+            if send:
+                macos.key(macos.KEY_RETURN)
+        self.hud("sent" if send else "pasted", text=text)
+        self.log(f"{'sent to' if send else 'pasted, not sent:'} {who.name} in {tty}")
+
+    def _dictate(self, text):
+        """Write what was said into the text field the wand is holding. Never presses Return."""
+        snap = self.snapshot
+        snap["ready"].wait(3)
+        app = (snap.get("info") or {}).get("bundle_id")
+        text = ai.plain(text)
+        self._typed_in = None
+        if not app or not macos.wait_front(app, 1.0) or not macos.paste_items([("text", text)], only_in=app):
+            return self._not_sent(text, "the text field's app isn't in front")
+        self._typed_in = app
+        self.hud("typed", text=text)
+
+    def ready_for_return(self) -> bool:
+        """Thumbs up right after dictating: wait until the words are in, and don't press
+        Return if they didn't get there."""
+        if not self.busy.locked() or self.mode != "dictate":
+            return True
+        self._typed_in = None
+        if not self.busy.acquire(timeout=20):
+            return False
+        self.busy.release()
+        return self._typed_in is not None and macos.frontmost_app() == self._typed_in
+
+    def _not_sent(self, msg, why, kind="not_sent"):
         """The receiving app isn't there: keep the words on the clipboard instead."""
         from .hands import copy_to_clipboard
         copy_to_clipboard(msg)
         sound("Basso")
         self.log("not sent, copied to the clipboard:", why)
-        self.hud("not_sent")
+        self.hud(kind)
 
     # ------------------------------------------------------------- commands
     def _phone_command(self, text, t):
@@ -317,7 +412,19 @@ class VoiceController:
         if phone:
             self.log(f"command (iPhone): {phone}")
             return self.hud("done", text=phone)
-        action = next((name for name, rx in COMMANDS if re.search(rx, t)), None)
+        if self._pending and t in YES:
+            return self.confirm()
+        with self._state:
+            self._pending = None
+        action = quick_command(t)
+        if action is None and self.st.ai is not None:
+            if self._ask_ai(text, snap):
+                return
+        if action is None and (self.st.ai is None or len(t.split()) <= 4):
+            # no AI, or it didn't answer: look for a keyword, in short phrases only
+            action = next((name for name, rx in COMMANDS if re.search(rx, t)), None)
+        if action is None and self.st.ai is not None:
+            return              # why the AI couldn't answer is already on screen
         result = None
         need = {"click": "element", "double": "element", "scroll_down": "window", "scroll_up": "window",
                 "focus": "window"}.get(action)
@@ -371,3 +478,96 @@ class VoiceController:
             sound("Basso")
             self.log(f"unknown command: {text!r}")
             self.hud("not_understood", text=text)
+
+    # ------------------------------------------------------------- vague requests
+    def _ask_ai(self, text, snap) -> bool:
+        """Let the chosen AI work out what to do. Returns False if it couldn't be asked."""
+        who = self.st.ai
+        x, y = snap["x"], snap["y"]
+        if not who.brain:       # it can't be asked quietly: hand it the request as a message
+            self._capture(snap, "claude")
+            self._send(text, None)
+            return True
+        self.hud("thinking")
+        info = snap.get("info") or {}
+        found = self.ax.call({"cmd": "elements", "x": x, "y": y}, 6.0)
+        els = {e["n"]: e for e in found.get("elements", [])}
+        screen = {k: info[k] for k in ("app", "window_title", "role", "title", "description") if info.get(k)}
+        screen["elements"] = [f'{e["n"]} {e["role"]} "{e["name"]}"' + (" <- looking here" if self._inside(e, x, y) else "")
+                              for e in els.values()]
+        t0 = time.time()
+        try:
+            plan = ai.understand(who.brain, text, screen)
+        except ai.BrainError as e:
+            self.log(f"{who.name} couldn't work out the command:", e)
+            self.hud("ai_failed", text=str(e))
+            return False
+        self.log(f"{who.name} ({time.time() - t0:.1f}s): {plan}")
+        act, el = plan["action"], els.get(plan["element"])
+        if act == "ask":
+            self._capture(snap, "claude")
+            self._send(text, None)
+        elif act in ("click", "double_click") and el:
+            self._confirm_first("confirm_click", el["name"] or el["role"], el,
+                                lambda: self._use(found["batch"], el["n"], act))
+        elif act == "type" and plan["text"] and (el is None or "AX" + el["role"] in macos.TEXT_INPUT_ROLES):
+            self._confirm_first("confirm_type", plan["text"], el,
+                                lambda: self._write(found.get("batch"), el, plan["text"], info.get("bundle_id")))
+        elif act in ("scroll_down", "scroll_up"):
+            macos.move_mouse(x, y)
+            for _ in range(14):
+                macos.scroll((700 if act == "scroll_down" else -700) / 14)
+                time.sleep(0.012)
+            self.hud("done")
+        elif act == "focus":
+            self.ax.call({"cmd": "raise", "x": x, "y": y})
+            self.hud("done")
+        elif act == "pin":
+            self.make_pin(self.st)
+            self.hud("done")
+        else:
+            sound("Basso")
+            self.hud("not_understood", text=text)
+        return True
+
+    @staticmethod
+    def _inside(e, x, y):
+        f = e["frame"]
+        return f[0] <= x <= f[0] + f[2] and f[1] <= y <= f[1] + f[3]
+
+    def _confirm_first(self, kind, what, el, do):
+        """Show what the AI wants to click or type, and wait for the user."""
+        with self._state:
+            self._pending = (time.time() + CONFIRM_S, do)
+        if el:
+            f = el["frame"]
+            self.st.ui_queue.put(("ripple", (f[0] + f[2] / 2, f[1] + f[3] / 2, "#ff9f0a")))
+        sound("Tink")
+        self.hud(kind, text=what)
+
+    def forget(self):
+        with self._state:
+            self._pending = None
+
+    def confirm(self):
+        """The user tapped the command key, or said yes."""
+        with self._state:
+            p, self._pending = self._pending, None
+        if not p or time.time() > p[0]:
+            return
+        try:
+            ok = p[1]()
+        except Exception as e:
+            self.log("confirmed action failed:", repr(e))
+            ok = False
+        if not ok:
+            sound("Basso")
+        self.hud("done" if ok else "changed")
+
+    def _use(self, batch, n, how):
+        return bool(self.ax.call({"cmd": "use_element", "batch": batch, "n": n, "how": how}).get("result"))
+
+    def _write(self, batch, el, text, app):
+        if el and not self._use(batch, el["n"], "focus"):
+            return False
+        return bool(app) and macos.wait_front(app, 1.0) and macos.paste_items([("text", text)], only_in=app)

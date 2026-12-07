@@ -21,7 +21,11 @@ def main():
             elif cmd == "raise":
                 info = {"result": macos.raise_window_at(float(q["x"]), float(q["y"]))}
             elif cmd == "focus_composer":
-                info = {"result": macos.focus_composer(q["bundle"])}
+                info = {"result": macos.focus_composer(q["bundle"], q.get("strict", False))}
+            elif cmd == "elements":
+                info = macos.window_elements(float(q["x"]), float(q["y"]))
+            elif cmd == "use_element":
+                info = {"result": macos.use_element(q["batch"], int(q["n"]), q["how"])}
             else:
                 info = {"error": f"unknown cmd {cmd}"}
         except Exception as e:

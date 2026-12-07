@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
-from . import macos
+from . import ai, macos
 from .confidence import Confidence
 from .hands import PhoneGlance
 from .model import FixationDetector, HeadPointer, HeadRefine, MultiScreenModel, OneEuro, features
@@ -132,11 +132,15 @@ class State:
         self.cursor_mode = args.cursor  # off | fixation | follow
         self.scroll_on = args.gaze_scroll
         self.preview_png = None
+        self.eyes_on = True            # Eye Control (Hand Control is HANDS.gestures)
+        self.ais: list = []            # AI apps and tools found on this Mac
+        self.ai = None                 # the one you talk to
         self.paused = False
         self.stopped = False           # "Turn Off Camera": camera released, nothing runs
         self.cam_problem = None        # None | "cam_denied" | "cam_missing"
         self.phone = PhoneGlance()     # look down at the phone -> copy to (Universal) clipboard
         self.phone_on = args.phone_glance
+        self.dictating = False         # the wand started the current recording
         self.phone_mirror = False      # glance at the phone -> open iPhone Mirroring instead
         self.air_touch = args.air_touch  # hand = finger on the mirrored iPhone
         self.ignore_bundles = set(args.ignore_app)
@@ -145,6 +149,27 @@ class State:
         self.work_queue: queue.Queue = queue.Queue()
         self.last_cursor = None
         self.load()
+
+    def pointer_mode(self) -> bool:
+        """The mouse pointer (or the wand), not your eyes, says what you mean."""
+        return not self.eyes_on or (HANDS is not None and HANDS.wand.on)
+
+    def camera_needed(self) -> bool:
+        return self.eyes_on or (HANDS is not None and HANDS.gestures)
+
+    def find_ais(self, wanted=None):
+        """Look for AI apps again; keep the chosen one while it's installed."""
+        self.ais = ai.detect()
+        t = self.args.target_app
+        if t and t not in ai.TERMINALS:
+            self.ai = next((a for a in self.ais if a.bundle == t), None) or ai.custom(t)
+            if self.ai not in self.ais:
+                self.ais.append(self.ai)
+        else:
+            pool = [a for a in self.ais if a.kind == "cli"] if t else self.ais
+            self.ai = ai.choose(pool, wanted or (self.ai.id if self.ai else None))
+        if self.ai and self.ai.bundle:
+            self.composer_bundles.add(self.ai.bundle)
 
     # ---- persistence
     def load(self):
@@ -273,6 +298,15 @@ def open_camera(index: int):
     return cap
 
 
+def let_go(st: State):
+    """Release the mouse and stop dictating (camera thread)."""
+    if HANDS.wand.talking:
+        st.work_queue.put(("gesture", ("talk", None)))
+    HANDS.release()
+    st.ui_queue.put(("drag", False))
+    st.ui_queue.put(("press", None))
+
+
 def camera_loop(st: State, cap):
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
@@ -301,11 +335,11 @@ def camera_loop(st: State, cap):
             if HANDS is not None:
                 HANDS.palm_only = idle
                 if idle:
-                    HANDS.release()
-                    st.ui_queue.put(("drag", False))
-                    st.ui_queue.put(("press", None))
+                    let_go(st)
             st.recent_samples.clear()         # stale samples would spoil a later recenter
-        if st.stopped:
+        if HANDS is not None and not HANDS.gestures and HANDS.wand.on:
+            let_go(st)                        # Hand Control was just turned off
+        if st.stopped or not st.camera_needed():
             if cap is not None:
                 cap.release()                 # the camera light goes off
                 cap = None
@@ -328,7 +362,7 @@ def camera_loop(st: State, cap):
             if cap is None:
                 st.face = False
                 for _ in range(20):           # look again in a few seconds
-                    if st.stopped:
+                    if st.stopped or not st.camera_needed():
                         break
                     time.sleep(0.2)
                 continue
@@ -380,6 +414,12 @@ def camera_loop(st: State, cap):
                          res.facial_transformation_matrixes[0] if res.facial_transformation_matrixes else None,
                          W, H, now)
         st.face = s is not None
+        if not st.eyes_on:                    # the face only helps tell a hand from an ear
+            st.gaze = st.raw_gaze = None
+            if st.args.preview and now - last_preview > 0.1:
+                last_preview = now
+                st.preview_png = make_preview(frame, None, st)
+            continue
         if s is not None and (st.phone_on or st.phone_mirror) and st.phone.update(s.vec, now):
             st.work_queue.put(("phone", None))
 
@@ -458,6 +498,10 @@ def mouse_loop(st: State):
     st.fps = 30.0
     while True:
         now = time.time()
+        if not st.eyes_on:
+            st.gaze = None
+            time.sleep(0.1)
+            continue
         st.gaze = macos.mouse_location()
         fix, ev = st.detector.update(st.gaze[0], st.gaze[1], now)
         if ev == "commit":
@@ -482,8 +526,10 @@ def make_preview(frame, s, st):
     if HANDS is not None and HANDS.status.get("seen") and HANDS.active:
         x0, y0, x1, y1 = HANDS.status["box"]
         cv2.rectangle(small, (int(x0 * 480), int(y0 * 270)), (int(x1 * 480), int(y1 * 270)), (242, 90, 191), 2)
-    txt = f"{st.fps:4.1f} fps  " + ("face ok" if s is not None else "NO FACE")
-    if not st.model.ready:
+    txt = f"{st.fps:4.1f} fps  " + ("hands only" if not st.eyes_on else "face ok" if s is not None else "NO FACE")
+    if not st.eyes_on:
+        pass
+    elif not st.model.ready:
         txt += "  not calibrated"
     elif st.head_out > 4:
         cv2.putText(small, f"head {st.head_out:.0f} cm outside calibration", (6, 18),
@@ -594,6 +640,21 @@ def hud(st, kind, **kw):
     st.ui_queue.put(("hud", dict(kind=kind, **kw)))
 
 
+def find_text_field(p):
+    info = AX.element_at(*p, timeout=0.9)
+    if info.get("role") in macos.TEXT_INPUT_ROLES and info.get("subrole") != "AXSecureTextField":
+        HANDS.wand.text_at = p
+
+
+def press_return(st: State):
+    if VOICE is not None and not VOICE.ready_for_return():
+        return
+    if st.paused or st.stopped:
+        return
+    macos.key(macos.KEY_RETURN)
+    hud(st, "done", text="↩︎")
+
+
 def do_gesture(st: State, ev):
     kind, val = ev
     if kind == "palm":
@@ -612,14 +673,27 @@ def do_gesture(st: State, ev):
         return
     if kind == "wand_press":
         st.ui_queue.put(("press", val))
+        if VOICE is not None:                              # a text field? then holding = talking
+            threading.Thread(target=find_text_field, args=(val,), daemon=True).start()
+        return
+    if kind == "talk":
+        st.ui_queue.put(("press", None))
+        if VOICE is None:
+            return
+        if val:
+            st.dictating = VOICE.begin("dictate")
+        elif st.dictating:                                 # never end a recording a key started
+            st.dictating = False
+            threading.Thread(target=VOICE.end if val is False else VOICE.cancel, args=("dictate",),
+                             daemon=True).start()
         return
     if kind == "wand_click":
         st.ui_queue.put(("press", None))
         st.ui_queue.put(("ripple", (*val, "#30d158")))
         return
     if kind == "enter":
-        macos.key(macos.KEY_RETURN)
-        return hud(st, "done", text="↩︎")
+        threading.Thread(target=press_return, args=(st,), daemon=True).start()
+        return
     if kind == "space":       # Control-Right / Control-Left: next / previous desktop
         import Quartz as Q
         code = 124 if val > 0 else 123
@@ -631,6 +705,8 @@ def do_gesture(st: State, ev):
         return
     sel = st.selected
     if kind == "click":
+        if not st.eyes_on:
+            return                                         # nothing is selected by eye: use the wand
         if not sel or sel[0] != "element":
             from .voice import sound
             sound("Basso")
@@ -646,6 +722,8 @@ def do_gesture(st: State, ev):
             x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
         elif st.gaze:
             x, y = st.gaze
+        elif not st.eyes_on:
+            x, y = macos.mouse_location()
         else:
             return
         macos.move_mouse(x, y)
@@ -734,7 +812,7 @@ def iphone_watch(st: State):
     while True:
         frame = None
         try:
-            if HANDS is not None and st.air_touch and not st.paused and not st.stopped \
+            if HANDS is not None and HANDS.gestures and st.air_touch and not st.paused and not st.stopped \
                     and iphone.is_front():
                 frame = iphone.window_frame()
         except Exception:
@@ -751,14 +829,16 @@ def iphone_watch(st: State):
 def make_pin(st: State) -> dict:
     """Freeze 'what I'm looking at right now', with a fresh screenshot."""
     cur = st.detector.cur
-    if cur is not None and cur.committed and time.time() - cur.t_end < 1.0:
+    if st.pointer_mode():
+        x, y = macos.mouse_location()
+    elif cur is not None and cur.committed and time.time() - cur.t_end < 1.0:
         x, y = cur.x, cur.y
     elif st.gaze:
         x, y = st.gaze
     else:
         return {"error": "no gaze yet (not calibrated or no face)"}
     info = AX.element_at(x, y)
-    level, radius = st.conf.level, st.conf.radius
+    level, radius = ("element", None) if st.pointer_mode() else (st.conf.level, st.conf.radius)
     crop = take_crop(st, x, y, info, f"pin-{int(time.time())}", level)
     now = time.time()
     pin = dict(x=round(x), y=round(y), t_start=round(now, 2), t_end=round(now, 2), pinned=True,
@@ -805,7 +885,8 @@ def make_handler(st: State):
             path = u.path.rstrip("/") or "/status"
             if path == "/status":
                 return self._send(dict(
-                    calibrated=st.model.ready or st.args.mouse_as_gaze, mode="mouse" if st.args.mouse_as_gaze else "camera",
+                    eye_control=st.eyes_on, hand_control=HANDS is not None and HANDS.gestures,
+                    ai=st.ai.name if st.ai else None, calibrated=st.model.ready or st.args.mouse_as_gaze, mode="mouse" if st.args.mouse_as_gaze else "camera",
                     screen=st.screen, head_outside_cm=round(st.head_out, 1),
                     gaze_level=st.conf.level, gaze_radius_pt=round(st.conf.radius) if st.conf.radius else None,
                     confidence=st.conf.reason, head_hint=st.conf.hint, calib_error_pt={str(k): v for k, v in st.model.errors().items()}, face=st.face,
@@ -815,6 +896,11 @@ def make_handler(st: State):
                 ))
             if path == "/target":
                 t = st.target(consume=q.get("consume") == "1")
+                if not st.eyes_on and not st.stopped and not (t and t.get("pinned")):   # no gaze: where the mouse is
+                    x, y = macos.mouse_location()
+                    info = AX.element_at(x, y)
+                    t = dict(x=round(x), y=round(y), source="mouse pointer", gaze_level="element",
+                             crop=take_crop(st, x, y, info, f"pointer-{int(time.time())}"), **info)
                 return self._send(t or {"error": "nothing looked at recently (is the tracker calibrated?)"})
             if path == "/fixations":
                 secs = float(q.get("seconds", 60))
@@ -854,6 +940,8 @@ def make_handler(st: State):
             if path == "/menu":    # run a menu command, e.g. /menu?cmd=onboarding
                 st.ui_queue.put(("menu", q.get("cmd")))
                 return self._send({"ok": True})
+            if path == "/write" and WRITER is not None and not HANDS.gestures:
+                return self._send({"error": "Hand Control is off (menu bar)"})
             if path == "/write" and WRITER is not None:   # /write?do=begin|end
                 (WRITER.begin if q.get("do", "begin") == "begin" else WRITER.end)()
                 return self._send({"ok": True})
@@ -902,6 +990,17 @@ class UI:
         "wand_on": ("wand.and.rays", "#bf5af2", "wand_on", "wand_sub", None, 2.6),
         "cam_denied": ("video.slash.fill", "#ff9f0a", "cam_denied", "cam_denied_sub", None, 10.0),
         "cam_missing": ("video.slash.fill", "#ff9f0a", "cam_missing", "cam_missing_sub", None, 10.0),
+        "thinking": ("sparkles", "#0a84ff", "thinking", "thinking_sub", "spinner", None),
+        "confirm_click": ("cursorarrow.click.2", "#ff9f0a", "confirm_click", "confirm_sub", None, 12.0),
+        "confirm_type": ("character.cursor.ibeam", "#ff9f0a", "confirm_type", "confirm_sub", None, 12.0),
+        "changed": ("arrow.triangle.2.circlepath", "#ff9f0a", "changed", "changed_sub", None, 3.5),
+        "ai_failed": ("exclamationmark.triangle.fill", "#ff9f0a", "ai_failed", None, None, 5.0),
+        "not_running": ("terminal", "#ff9f0a", "not_running", "not_running_sub", None, 5.0),
+        "asking": ("questionmark.bubble.fill", "#ff9f0a", "asking", "asking_sub", None, 5.0),
+        "ai_chosen": ("checkmark.circle.fill", "#30d158", "ai_chosen", None, None, 2.0),
+        "mcp_copied": ("doc.on.clipboard.fill", "#30d158", "mcp_copied", "mcp_copied_sub", None, 6.0),
+        "eyes_on": ("eye.fill", "#30d158", "eyes_on", None, None, 2.0),
+        "eyes_off": ("eye.slash.fill", "#8e8e93", "eyes_off", "eyes_off_sub", None, 3.0),
         "not_sent": ("doc.on.clipboard", "#ff9f0a", "not_sent", "not_sent_sub", None, 5.0),
         "camera_off": ("video.slash.fill", "#8e8e93", "camera_off", "camera_off_sub", None, 3.0),
         "camera_on": ("video.fill", "#30d158", "camera_on", "camera_on_sub", None, 2.5),
@@ -996,8 +1095,11 @@ class UI:
         self._set_bold(cfg.get("bold", False))
         if HANDS is not None:
             HANDS.gestures = cfg.get("gestures", HANDS.gestures)
-        st.phone_on = cfg.get("phone", st.phone_on) and st.phone.ready
-        st.phone_mirror = cfg.get("phone_mirror", False) and st.phone.ready
+        st.eyes_on = cfg.get("eyes", True)
+        st.find_ais(cfg.get("ai"))
+        # Phone glance isn't reliable yet: hidden and off unless started with --phone-glance
+        st.phone_on = st.args.phone_glance and cfg.get("phone", True) and st.phone.ready
+        st.phone_mirror = st.args.phone_glance and cfg.get("phone_mirror", False) and st.phone.ready
         st.air_touch = cfg.get("air_touch", st.air_touch)
         self.coach_on = cfg.get("coach", True)
         self.demo = cfg.get("demo", False)
@@ -1012,7 +1114,7 @@ class UI:
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
                    login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
-                   off=st.stopped)
+                   off=st.stopped, eyes=st.eyes_on, ai=st.ai.id if st.ai else self._cfg.get("ai"))
         try:
             self.SETTINGS.write_text(json.dumps(cfg, indent=1))
         except Exception:
@@ -1032,6 +1134,9 @@ class UI:
 
     def __do_cmd(self, name):
         st = self.st
+        name = name or ""
+        if name in ("phone", "phone_mirror") and not st.args.phone_glance:
+            return
         if st.stopped and name in ("camera", "desk", "pause", "recenter", "recalibrate"):
             return self.show_hud({"kind": "camera_off"})
         if name == "glow" and self.glow:
@@ -1064,6 +1169,31 @@ class UI:
                 self.desk.toggle(False)
             elif not self.desk.toggle(True, d=self.N.active_display(st)):
                 self.show_hud({"kind": "desk_none"})
+        elif name == "eyes":
+            st.eyes_on = not st.eyes_on
+            if not st.eyes_on:
+                if self.calib is not None:
+                    self._calib_finish(cancel=True)
+                st.gaze = None
+                self.show_guide(None)
+            self.show_hud({"kind": "eyes_on" if st.eyes_on else "eyes_off"})
+            if st.eyes_on and not st.model.ready and not st.stopped and not st.args.mouse_as_gaze \
+                    and (HOME / "onboarded").exists():
+                self.root.after(2500, lambda: self.start_calibration("all"))
+        elif name.startswith("ai:"):
+            pick = next((a for a in st.ais if a.id == name[3:]), None)
+            if pick:
+                st.ai = pick
+                if pick.bundle:
+                    st.composer_bundles.add(pick.bundle)
+                if VOICE is not None:
+                    VOICE.forget()
+                if not (self.onboarding and self.onboarding.win.isVisible()):
+                    self.show_hud({"kind": "ai_chosen"})
+        elif name.startswith("mcp:"):
+            from .hands import copy_to_clipboard
+            copy_to_clipboard(ai.mcp_setup(name[4:]))
+            self.show_hud({"kind": "mcp_copied"})
         elif name == "pause":
             self.paused = st.paused = not self.paused
             if self.paused:
@@ -1074,6 +1204,7 @@ class UI:
             if st.stopped:
                 if VOICE is not None:              # the microphone goes off too
                     threading.Thread(target=VOICE.cancel, kwargs=dict(quiet=True), daemon=True).start()
+                    VOICE.forget()
                 if self.calib is not None:
                     self._calib_finish(cancel=True)
                 self._cam_was_shown = self.camera.shown
@@ -1139,10 +1270,14 @@ class UI:
         st, T, m = self.st, self.N.T, self.menu
         if st.stopped:
             status = T("m_off")
+        elif not st.camera_needed():
+            status = T("m_voice_only")
         elif st.cam_problem:
             status = T(st.cam_problem)
         elif self.paused:
             status = T("m_paused")
+        elif not st.eyes_on:
+            status = f"{T('m_hands_only')} · {st.fps:.0f} fps"
         elif not st.face:
             status = "No face in view" if self.N.ui_language() == "en" else "Sem cara à vista"
         else:
@@ -1175,6 +1310,21 @@ class UI:
         m.i_phone_mirror.setState_(on(st.phone_mirror))
         m.i_drop.setState_(on(self.drop_pinned))
         m.i_coach.setState_(on(self.coach_on))
+        hands = HANDS is not None and HANDS.gestures
+        m.i_eyes.setState_(on(st.eyes_on))
+        for it in m.eye_items:
+            it.setHidden_(not st.eyes_on)
+        for it in (m.i_phone, m.i_phone_mirror):
+            it.setHidden_(not st.eyes_on or not st.args.phone_glance)
+        for it in m.hand_items:
+            it.setHidden_(not hands)
+        m.i_camera.setHidden_(not st.camera_needed() and not self.camera.shown)
+        m.i_pause.setHidden_(not st.camera_needed())
+        m.i_stop.setHidden_(not st.camera_needed() and not st.stopped)
+        m.detail.setHidden_(not st.eyes_on)
+        st.find_ais()
+        m.talk.setTitle_(self._t("m_talk"))
+        m.set_ais(st.ais, st.ai)
 
     def permissions(self):
         import AVFoundation
@@ -1220,15 +1370,23 @@ class UI:
         self.st.ui_queue.put(("onboard", msg))
 
     def _onboarding_message(self, msg):
+        st = self.st
         a = msg.get("action")
         if a == "settings":
             self.N.open_settings(msg.get("pane"))
         elif a == "perms":
             self.onboarding.update_perms()
+        elif a == "ais":
+            self.onboarding.update_ais()
+        elif a == "ai":
+            self._do_cmd("ai:" + str(msg.get("id")))
         elif a in ("close", "calibrate"):
             (HOME / "onboarded").touch()
             self.onboarding.close()
             if a == "calibrate":
+                if not st.eyes_on:
+                    st.eyes_on = True
+                    self._save_settings()
                 self.root.after(700, lambda: self.start_calibration("all"))
 
     def quit(self):
@@ -1240,26 +1398,34 @@ class UI:
             os._exit(0)
 
     # ------------------------------------------------------------- HUD
+    def _t(self, key):
+        return self.N.T(key).replace("{ai}", self.st.ai.name if self.st.ai else "AI")
+
     def show_hud(self, ev):
-        T, kind = self.N.T, ev.get("kind")
+        kind = ev.get("kind")
         d = self.N.active_display(self.st)
         if kind == "listening":
             self.listening = True
-            sub = T("listening_claude") if ev.get("mode") == "claude" else T("listening_cmd")
-            self.pill.show(d, "waveform", "#ff375f", T("listening"), sub, "meter")
+            sub = self._t({"claude": "listening_ai", "dictate": "listening_field"}.get(ev.get("mode"), "listening_cmd"))
+            self.pill.show(d, "waveform", "#ff375f", self.N.T("listening"), sub, "meter")
             return
         self.listening = False
         spec = self.HUD.get(kind)
         if spec is None:
             return
         icon, tint, title, sub, acc, secs = spec
-        subtitle = T(sub) if sub else ""
+        subtitle = self._t(sub) if sub else ""
+        title = self._t(title)
         text = (ev.get("text") or "").strip()
-        if text and kind in ("sent", "pasted", "not_understood", "typed"):
+        if kind in ("confirm_click", "confirm_type"):
+            title = title.replace("{what}", text if len(text) < 50 else text[:47] + "…")
+        elif kind == "ai_failed":
+            subtitle = text[:80]
+        elif text and kind in ("sent", "pasted", "not_understood", "typed"):
             subtitle = "“" + (text if len(text) < 60 else text[:57] + "…") + "”"
         elif text and kind in ("done", "phone"):
             subtitle = text
-        self.pill.show(d, icon, tint, T(title), subtitle, acc, secs)
+        self.pill.show(d, icon, tint, title, subtitle, acc, secs)
 
     def show_guide(self, key):
         if key == self.guide_key:
@@ -1364,7 +1530,7 @@ class UI:
         except Exception as e:
             log("ui error:", repr(e))
 
-        hide = self.calib is not None or self.paused or st.stopped
+        hide = self.calib is not None or self.paused or st.stopped or not st.eyes_on
         if self.glow:
             try:
                 self.glow.update(None if hide else st.gaze, st.screen, st.detector.cur, hidden=hide,
@@ -1405,7 +1571,7 @@ class UI:
         if now - self._icon_t > 0.4:
             self._icon_t = now
             state = ("off" if st.stopped else "paused" if self.paused else "listening" if self.listening
-                     else "noface" if not st.face and not st.args.mouse_as_gaze else "idle")
+                     else "noface" if st.eyes_on and not st.face and not st.args.mouse_as_gaze else "idle")
             if state != getattr(self, "_icon_state", None):
                 self._icon_state = state
                 self.menu.set_icon(state)
@@ -1431,6 +1597,8 @@ class UI:
             return
         if st.stopped or st.cam_problem:
             return self.show_hud({"kind": "camera_off" if st.stopped else st.cam_problem})
+        if not st.eyes_on:
+            return self.show_hud({"kind": "eyes_off"})
         st.displays = macos.displays()
         self.show_guide(None)
         self.pill.hide()
@@ -1583,7 +1751,7 @@ def main():
     ap.add_argument("--ignore-app", action="append", default=[], help="bundle id whose fixations are ignored")
     ap.add_argument("--composer-app", action="append",
                     default=["com.anthropic.claudefordesktop", "com.apple.Terminal", "com.googlecode.iterm2"],
-                    help="apps whose text boxes are where you talk to Claude (ignored as targets)")
+                    help="apps whose text boxes are where you talk to your AI (ignored as targets)")
     ap.add_argument("--fix-radius", type=float, default=110)
     ap.add_argument("--fix-ms", type=int, default=280)
     ap.add_argument("--target-ms", type=int, default=450, help="min fixation length to count as 'this'")
@@ -1612,15 +1780,16 @@ def main():
     ap.add_argument("--no-voice", dest="voice", action="store_false", help="disable push-to-talk")
     ap.add_argument("--ask-key", default="right_option",
                     choices=["right_option", "right_command", "right_shift", "right_control", "fn"],
-                    help="hold to talk to Claude about what you're looking at")
+                    help="hold to talk to your AI about what you're looking at")
     ap.add_argument("--command-key", default="right_command",
                     choices=["right_option", "right_command", "right_shift", "right_control", "fn", "none"],
                     help="hold to say a quick command (click, scroll, focus…) about what you're looking at")
     ap.add_argument("--mic", help="part of the microphone's name (default: built-in, never virtual mics)")
     ap.add_argument("--whisper-model", default="mlx-community/whisper-large-v3-turbo",
                     help="MLX Whisper model (smaller/faster: mlx-community/whisper-small-mlx)")
-    ap.add_argument("--target-app", default="com.anthropic.claudefordesktop",
-                    help="bundle id of the app that receives your messages (Terminal: com.apple.Terminal)")
+    ap.add_argument("--target-app",
+                    help="bundle id of the app that receives your messages, instead of the one picked in the menu "
+                         "(com.apple.Terminal: the AI tool running in Terminal)")
     ap.add_argument("--no-auto-send", dest="auto_send", action="store_false",
                     help="paste the message but let you press send")
     ap.add_argument("--no-paste-images", dest="paste_images", action="store_false",
@@ -1628,7 +1797,7 @@ def main():
     ap.add_argument("--no-hands", dest="hands", action="store_false", help="no hand tracking (air writing, gestures)")
     ap.add_argument("--gestures", action="store_true", help="start with hand gestures on (also in the menu)")
     ap.add_argument("--phone-glance", action="store_true",
-                    help="start with 'look down at your phone = copy what you were reading' on")
+                    help="experimental, hidden otherwise: look down at your phone to copy what you were reading")
     ap.add_argument("--no-air-touch", dest="air_touch", action="store_false",
                     help="don't use your hand as a finger on iPhone Mirroring")
     ap.add_argument("--write-key", default="right_shift",
@@ -1677,9 +1846,13 @@ def main():
         binds[args.write_key] = "write"
     if binds:
         def on_start(m):
-            if st.stopped:                     # everything is off: keys do nothing
+            if st.stopped or (m == "write" and not HANDS.gestures):     # off: keys do nothing
                 return False
             return WRITER.begin() if m == "write" else VOICE.begin(m)
+
+        def on_tap(m):                         # OK to what your AI wants to click or type
+            if m == "command" and not st.stopped and VOICE is not None:
+                VOICE.confirm()
 
         def on_end(m):
             if st.stopped and m == "write":
@@ -1689,7 +1862,7 @@ def main():
         def on_cancel(m):
             WRITER.cancel() if m == "write" else VOICE.cancel(m)
 
-        hk = voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log)
+        hk = voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log, on_tap=on_tap)
         if hk.start():
             log("hotkeys: " + ", ".join(f"hold {k.replace('_', ' ')} = {v}" for k, v in binds.items()))
     if args.mouse_as_gaze:
@@ -1697,11 +1870,14 @@ def main():
         args.cursor = st.cursor_mode = "off"
         threading.Thread(target=mouse_loop, args=(st,), daemon=True).start()
     else:
-        try:                                # "Turn Off Camera" survives a restart
-            st.stopped = bool(json.loads(UI.SETTINGS.read_text()).get("off"))
+        try:                                # what you turned off survives a restart
+            cfg = json.loads(UI.SETTINGS.read_text())
+            st.stopped, st.eyes_on = bool(cfg.get("off")), cfg.get("eyes", True)
+            if HANDS is not None:
+                HANDS.gestures = cfg.get("gestures", HANDS.gestures)
         except Exception:
             pass
-        if not st.stopped:
+        if not st.stopped and st.camera_needed():
             ensure_camera_permission()
         # No camera or no permission: keep running, say so, and start when there is one.
         threading.Thread(target=camera_loop, args=(st, None), daemon=True).start()
@@ -1717,7 +1893,7 @@ def main():
     ui = UI(st)
     if not (HOME / "onboarded").exists() or args.onboarding:
         ui.root.after(600, ui.show_onboarding)               # its last page offers calibration
-    elif not args.mouse_as_gaze and not st.stopped and (args.calibrate or not st.model.ready):
+    elif not args.mouse_as_gaze and not st.stopped and st.eyes_on and (args.calibrate or not st.model.ready):
         ui.root.after(2500, lambda: st.ui_queue.put(("calibrate", "all")))
     try:
         ui.run()

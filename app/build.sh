@@ -37,14 +37,14 @@ cat > "$C/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Gaze Bridge</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>1.1</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCameraUsageDescription</key><string>Gaze Bridge uses the camera to follow your eyes, head and hands. Video never leaves your Mac.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Gaze Bridge listens while you hold a key, so you can talk to Claude or give commands. Speech is transcribed on your Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Gaze Bridge listens while you hold a key, so you can talk to your AI or give commands. Speech is transcribed on your Mac.</string>
   <key>NSAppleEventsUsageDescription</key><string>Gaze Bridge controls apps when you ask it to by voice.</string>
 </dict></plist>
 PLIST

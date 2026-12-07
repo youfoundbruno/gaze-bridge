@@ -7,6 +7,7 @@ display, y grows downward, other displays may have negative coordinates.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -360,9 +361,82 @@ def raise_window_at(x, y) -> str:
     return f"focused {app.localizedName() if app else '?'} — {_text(_attr(win, 'AXTitle')) if win is not None else ''}"
 
 
-def focus_composer(bundle_id: str) -> bool:
-    """Bring an app forward and put the keyboard focus in its message box: the
-    lowest editable text area in its front window (Claude's composer)."""
+_batch = (None, [])     # the last window_elements(): (number, [(element, name, frame, role)])
+PRESSABLE = {"AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXPopUpButton", "AXTab",
+             "AXDisclosureTriangle", "AXMenuItem"}
+
+
+def window_elements(x, y, limit=120, max_nodes=2500, max_s=1.5) -> dict:
+    """Buttons, links and text fields with a name, in the window at a point, so an AI can
+    pick one by number. Password fields are left out, and no field contents are read."""
+    global _batch
+    el = find_element_at(x, y)
+    if el is None:
+        return {"error": "nothing there"}
+    win = _attr(el, "AXWindow")
+    out, nodes, t = [], [win if win is not None else el], time.time()
+    i = 0
+    while i < len(nodes) and i < max_nodes and len(out) < limit and time.time() - t < max_s:
+        node = nodes[i]
+        i += 1
+        role = _text(_attr(node, "AXRole"))
+        field = role in TEXT_INPUT_ROLES
+        if (role in PRESSABLE or field) and _text(_attr(node, "AXSubrole")) != "AXSecureTextField":
+            name, f = _label(node), _frame(node)
+            if f and f[2] > 3 and f[3] > 3 and (name or field):
+                out.append((node, name or "", f, role))
+        nodes.extend(list(_attr(node, "AXChildren") or [])[:200])
+    _batch = (time.time(), out)
+    return {"batch": _batch[0], "elements": [{"n": n, "role": r[2:], "name": name, "frame": f}
+                                             for n, (_, name, f, r) in enumerate(out, 1)]}
+
+
+def _label(node):
+    name = _text(_attr(node, "AXTitle"), 80) or _text(_attr(node, "AXDescription"), 80) \
+        or _text(_attr(node, "AXPlaceholderValue"), 80)
+    if not name and _text(_attr(node, "AXRole")) in ("AXLink", "AXButton"):
+        name = _descendant_text(node, 80, 12)
+    return name
+
+
+def use_element(batch, n, how) -> str | None:
+    """Press, double-click or focus an element the user just confirmed, if it's still the
+    same thing in the same place."""
+    if batch != _batch[0] or not 1 <= n <= len(_batch[1]):
+        return None
+    el, name, f, role = _batch[1][n - 1]
+    if _frame(el) != f or (_label(el) or "") != name:
+        return None
+    err, pid = AXUIElementGetPid(el, None)
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if how != "click" and app:
+        app.activateWithOptions_(1 << 1)
+        win = _attr(el, "AXWindow")
+        if win is not None:
+            from ApplicationServices import AXUIElementPerformAction
+            AXUIElementPerformAction(win, "AXRaise")
+        time.sleep(0.2)
+    if how == "focus":
+        return "focused" if AXUIElementSetAttributeValue(el, "AXFocused", True) == 0 else None
+    x, y = f[0] + f[2] / 2, f[1] + f[3] / 2
+    if how == "click":
+        from ApplicationServices import AXUIElementPerformAction
+        if AXUIElementPerformAction(el, "AXPress") == 0:
+            return "clicked"
+    _, hit = AXUIElementCopyElementAtPosition(_SYSTEM, x, y, None)      # covered by another app?
+    if hit is None or AXUIElementGetPid(hit, None)[1] != pid:
+        return None
+    click(x, y, double=how == "double_click")
+    return "clicked"
+
+
+CHAT_BOX = re.compile(r"chat|ask|message|prompt|composer|follow.?up|agent|plan, ", re.I)
+
+
+def focus_composer(bundle_id: str, strict=False) -> bool:
+    """Bring an app forward and put the keyboard focus in its message box: the lowest
+    editable text area in its front window. strict (code editors): only a box whose label
+    says it's the chat, never a file or the built-in terminal."""
     apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle_id)
     if not apps:
         return False
@@ -381,6 +455,10 @@ def focus_composer(bundle_id: str) -> bool:
         role = _text(_attr(node, "AXRole"))
         if role in ("AXTextArea", "AXTextField"):
             f = _frame(node)
+            name = " ".join(filter(None, (_text(_attr(node, a)) for a in
+                                          ("AXDescription", "AXPlaceholderValue", "AXTitle")))) if strict else ""
+            if strict and (not CHAT_BOX.search(name) or re.search("terminal|editor content", name, re.I)):
+                f = None
             if f and f[2] > 200 and (best is None or f[1] > best[0][1]):
                 best = (f, node)
         kids = _attr(node, "AXChildren")

@@ -145,6 +145,8 @@ class Hands:
             if self.wand.on and now > self._wand_until:
                 if self.wand.down:
                     ev.append(("drag", False))
+                if self.wand.talking:
+                    ev.append(("talk", False))
                 self.wand.stop()
                 ev.append(("wand", False))
             return ev
@@ -219,7 +221,7 @@ class Hands:
         pinch = _d(h[4], h[8], ar) / (size + 1e-6)
         ext = [_d(h[0], h[t], ar) > _d(h[0], h[q], ar) * 1.12 for t, q in ((8, 6), (12, 10), (16, 14), (20, 18))]
         if self.wand.on:
-            pose = "grab" if self.wand.down else "press" if self.wand.pending else "wand"
+            pose = "talk" if self.wand.talking else "grab" if self.wand.down else "press" if self.wand.pending else "wand"
         elif pinch < 0.28:
             pose = "pinch"
         elif all(ext):
@@ -235,10 +237,17 @@ class Hands:
         st.update(seen=True, t=now, x=sum(xs) / len(xs), y=sum(ys) / len(ys),
                   box=(min(xs), min(ys), max(xs), max(ys)), pose=pose, hint=hint)
 
+    def _thumb(self, now, ev):
+        self._thumb_since = self._thumb_since or now
+        if now - self._thumb_since > 0.6:
+            ev.append(("enter", None))
+            self._thumb_since = now + 2.0
+
     def _gestures(self, h, ar, pinch, ext, u, v, now):
         """Hand poses (gestures on):
            point (index only)        -> wand: the pointer follows your hand over every screen
              while in wand: pinch = mouse down, move = drag, release = drop (quick = click)
+             held still on a text field: talk, and it's written there
            pinch tap (no wand)       -> click the element your eyes selected
            two fingers up, move      -> scroll
            open palm, hold 1 s       -> pause / resume
@@ -272,7 +281,7 @@ class Hands:
                 ev.append(("wand", True))
         elif not point or self.suspect:
             self._wand_arm = None
-        if self.wand.on and vee and not self.wand.down and self.wand.pending is None:
+        if self.wand.on and vee and not self.wand.down and not self.wand.talking and self.wand.pending is None:
             self._vee_since = self._vee_since or now
             if now - self._vee_since > 0.25:      # two fingers up: leave the wand and scroll
                 self.wand.stop()
@@ -281,10 +290,14 @@ class Hands:
             self._vee_since = None
         if self.wand.on:
             self._wand_until = now + 1.5
-            if palm:
+            if palm and not self.wand.talking:
                 self.wand.stop()
                 ev.append(("wand", False))
+            elif thumbs_up and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
+                self._thumb(now, ev)              # Return; the pointer waits
+                return ev
             else:
+                self._thumb_since = None
                 if not self._wand_pinch and pinch < 0.3:
                     self._wand_pinch = True
                 elif self._wand_pinch and pinch > 0.45:
@@ -294,6 +307,8 @@ class Hands:
                     ev.append(("wand_click", self.wand.p))
                 elif r in ("drag", "drop"):
                     ev.append(("drag", r == "drag"))
+                elif r in ("talk", "talk_end"):
+                    ev.append(("talk", r == "talk"))
                 elif r == "press":
                     ev.append(("wand_press", self.wand.p))
                 return ev
@@ -326,10 +341,7 @@ class Hands:
             self._palm_since = None
         # ---- thumbs up held = Return
         if thumbs_up:
-            self._thumb_since = self._thumb_since or now
-            if now - self._thumb_since > 0.6:
-                ev.append(("enter", None))
-                self._thumb_since = now + 2.0
+            self._thumb(now, ev)
         else:
             self._thumb_since = None
         # ---- two fingers up and move = scroll
@@ -369,6 +381,8 @@ class Wand:
         self.f = OneEuro(0.8, 0.004)
         self.src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
         self.last_click = None   # (time, point, count): for double and triple clicks
+        self.text_at = None      # the pinched point, when it's on a text field (set by the tracker)
+        self.talking = False     # pinch held on a text field: dictating into it
         self.refresh()
 
     def refresh(self):
@@ -390,7 +404,7 @@ class Wand:
     def stop(self):
         if self.down and self.p:
             self._post(self.Q.kCGEventLeftMouseUp, self.p)
-        self.on, self.down, self.pending = False, False, None
+        self.on, self.down, self.pending, self.talking, self.text_at = False, False, None, False, None
 
     def _post(self, t, p, count=1):
         e = self.Q.CGEventCreateMouseEvent(self.src, t, p, self.Q.kCGMouseButtonLeft)
@@ -427,13 +441,18 @@ class Wand:
         while len(self.hist) > 2 and now - self.hist[0][0] > 0.3:
             self.hist.pop(0)
         ev = None
+        if self.talking:                          # the pointer stays on the field while you speak
+            if pinched:
+                return None
+            self.talking = False
+            return "talk_end"
         if pinched and self.pending is None and not self.down:
             # Pinching moves the hand a little: anchor where the pointer was just before.
             anchor = next((q for t, q in self.hist if now - t <= 0.15), p)
             lc = self.last_click
             if lc and now - lc[0] <= self.dbl + 0.35 and abs(anchor[0] - lc[1][0]) + abs(anchor[1] - lc[1][1]) < 60:
                 anchor = lc[1]
-            self.pending = (now, anchor)
+            self.pending, self.text_at = (now, anchor), None
             self._post(Q.kCGEventMouseMoved, anchor)
             self.p = anchor
             return "press"
@@ -446,6 +465,11 @@ class Wand:
                 return "click"
             if now - t0 < self.HOLD_S:            # still deciding: pointer stays put
                 return None
+            still = abs(p[0] - anchor[0]) + abs(p[1] - anchor[1]) < 90
+            if self.text_at == anchor and still:  # held still on a text field: talk into it
+                self._click(anchor, now)
+                self.pending, self.talking, self.p = None, True, anchor
+                return "talk"
             self._post(Q.kCGEventLeftMouseDown, anchor)   # held long enough: start a drag
             self.pending = None
             self.down, self.down_at = True, now

@@ -2,7 +2,8 @@
    Starts the bundled Python (Contents/Resources/python) running
    gazebridge.tracker as a child process. Because the app spawns it, macOS
    attributes camera, microphone, Accessibility and Screen Recording access to
-   "Gaze Bridge" itself. Output goes to ~/.gaze-bridge/gaze-bridge.log. */
+   "Gaze Bridge" itself. With --mcp it becomes the MCP server instead, talking
+   to the AI tool that started it over stdin/stdout. Output otherwise goes to ~/.gaze-bridge/gaze-bridge.log. */
 #include <fcntl.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -59,6 +60,13 @@ int main(int argc, char **argv) {
     snprintf(newpath, sizeof newpath, "/opt/homebrew/bin:/usr/local/bin:%s", path ? path : "/usr/bin:/bin");
     setenv("PATH", newpath, 1);
     chdir(app);
+
+    if (argc > 1 && strcmp(argv[1], "--mcp") == 0) {
+        char *mcp[] = { py, "-m", "gazebridge.mcp_server", NULL };
+        execv(py, mcp);
+        perror("exec");
+        return 1;
+    }
 
     char *args[64];
     int k = 0;

@@ -169,10 +169,11 @@ class Hotkeys:
     KEYCODES = {"right_option": 61, "right_command": 54, "right_shift": 60, "right_control": 62,
                 "fn": 63}
 
-    def __init__(self, bindings: dict, on_start, on_end, on_cancel, log, hold_ms=220):
+    def __init__(self, bindings: dict, on_start, on_end, on_cancel, log, hold_ms=220, on_tap=None):
         # bindings: {"right_option": "claude", "right_command": "command"}
         self.codes = {self.KEYCODES[k]: v for k, v in bindings.items() if k in self.KEYCODES}
         self.on_start, self.on_end, self.on_cancel, self.log = on_start, on_end, on_cancel, log
+        self.on_tap = on_tap    # pressed and let go at once, nothing else touched
         self.hold_s = hold_ms / 1000
         self.down = None        # (keycode, t_down)
         self.active = None      # mode while recording
@@ -180,7 +181,8 @@ class Hotkeys:
 
     def start(self) -> bool:
         import Quartz
-        mask = Quartz.CGEventMaskBit(Quartz.kCGEventFlagsChanged) | Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown)
+        mask = Quartz.CGEventMaskBit(Quartz.kCGEventFlagsChanged) | Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown) \
+            | Quartz.CGEventMaskBit(Quartz.kCGEventLeftMouseDown)
         tap = Quartz.CGEventTapCreate(Quartz.kCGSessionEventTap, Quartz.kCGHeadInsertEventTap,
                                       Quartz.kCGEventTapOptionListenOnly, mask, self._cb, None)
         if tap is None:
@@ -203,6 +205,10 @@ class Hotkeys:
         if etype in (Quartz.kCGEventTapDisabledByTimeout, Quartz.kCGEventTapDisabledByUserInput):
             Quartz.CGEventTapEnable(self.tap, True)
             return event
+        if etype == Quartz.kCGEventLeftMouseDown:
+            if self.down and not self.active:
+                self._cancel_pending()          # ⌘-click, not a tap
+            return event
         code = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
         if etype == Quartz.kCGEventKeyDown:
             if self.down and not self.active:
@@ -219,12 +225,15 @@ class Hotkeys:
                 self.timer = threading.Timer(self.hold_s, self._begin, args=(code,))
                 self.timer.start()
             elif not pressed and self.down and self.down[0] == code:
+                quick = time.time() - self.down[1] < self.hold_s
                 self.down = None
                 if self.active:
                     mode, self.active = self.active, None
                     threading.Thread(target=self.on_end, args=(mode,), daemon=True).start()
                 else:
                     self._cancel_pending()
+                    if self.on_tap and quick:
+                        threading.Thread(target=self.on_tap, args=(self.codes[code],), daemon=True).start()
         elif etype == Quartz.kCGEventFlagsChanged and self.down and code != self.down[0]:
             self._cancel_pending()   # another modifier: it's a shortcut, not push-to-talk
         return event
