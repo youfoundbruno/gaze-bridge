@@ -257,7 +257,9 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
             if (err) { [self failed:say(@"It’s in Applications. Open it from there.",
                                         @"Está em Aplicações. Abra-o a partir daí.")]; return; }
             char *args[] = { "/bin/sh", "-c",
-                "for i in 1 2 3 4 5 6 7 8; do sleep 1; /usr/bin/hdiutil detach \"$1\" && exit; done",
+                /* for a minute: after a first open, macOS may still be checking the app there */
+                "i=0; while [ $i -lt 40 ] && [ -d \"$1/Gaze Bridge.app\" ]; do sleep 1.5; "
+                "/usr/bin/hdiutil detach \"$1\" && exit; i=$((i+1)); done",
                 "eject", (char *)self.disk.fileSystemRepresentation, NULL };
             pid_t pid;
             chdir("/");

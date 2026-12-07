@@ -6,7 +6,7 @@
 The window layout lives in the .DS_Store file Finder reads. It's written here directly,
 so building needs no Finder scripting and gives the same window every time.
 """
-import ctypes, math, os, plistlib, struct, subprocess, sys, tempfile, warnings
+import ctypes, math, os, plistlib, struct, subprocess, sys, tempfile, time, warnings
 from pathlib import Path
 import objc, Quartz
 from AppKit import (NSAffineTransform, NSBezierPath, NSBitmapImageRep, NSColor, NSColorSpace, NSFont,
@@ -179,6 +179,16 @@ def run(*args):
     subprocess.run([str(a) for a in args], check=True, stdout=subprocess.DEVNULL)
 
 
+def insist(*args, gone=None):
+    """Like run, but patient: macOS keeps a disk image busy for a while after using it."""
+    for wait in (1, 2, 4, 8, 15, 30, 0):
+        done = subprocess.run([str(a) for a in args], capture_output=True, text=True)
+        if done.returncode == 0 or (gone and not os.path.exists(gone)):
+            return
+        time.sleep(wait)
+    sys.exit(f"{args[0]} {args[1]}: {done.stderr.strip()}")
+
+
 def build(app, out):
     app, out = Path(app).resolve(), Path(out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -193,7 +203,9 @@ def build(app, out):
             sys.exit(f"Eject the {VOLUME} disk first")
         run("hdiutil", "create", "-size", f"{size // 1024 + size // 10240 + 80}m", "-fs", "HFS+",
             "-volname", VOLUME, "-type", "UDIF", draft)
-        run("hdiutil", "attach", draft, "-nobrowse", "-noautoopen", "-owners", "off")
+        attached = subprocess.run(["hdiutil", "attach", draft, "-nobrowse", "-noautoopen", "-owners", "off", "-plist"],
+                                  check=True, capture_output=True).stdout
+        device = min((e["dev-entry"] for e in plistlib.loads(attached)["system-entities"]), key=len)  # the whole disk
         try:
             run("ditto", app, mount / "Gaze Bridge.app")
             os.symlink("/Applications", mount / "Applications")
@@ -209,12 +221,11 @@ def build(app, out):
                 assert private.encode() not in left and private.encode("utf-16-be") not in left, "a local path leaked"
             run("codesign", "--verify", "--strict", mount / "Gaze Bridge.app")
         finally:
-            for _ in range(10):
-                if subprocess.run(["hdiutil", "detach", mount], capture_output=True).returncode == 0:
-                    break
-                subprocess.run(["sleep", "1"])
+            run("sync")
+            # by device: the volume can be gone while the disk under it is still closing
+            insist("hdiutil", "detach", device, gone=device)
         out.unlink(missing_ok=True)
-        run("hdiutil", "convert", draft, "-format", "ULFO", "-o", out)
+        insist("hdiutil", "convert", draft, "-format", "ULFO", "-ov", "-o", out)
     print(f"Disk image: {out} ({out.stat().st_size / 1e6:.0f} MB)")
 
 
