@@ -1475,8 +1475,11 @@ class UI:
         m.i_cursor.setState_(on(st.cursor_mode != "off"))
         m.i_scroll.setState_(on(st.scroll_on))
         m.i_camera.setState_(on(self.camera.shown))
-        m.set_devices(m.cam_menu, "chooseCam:", [(d["id"], d["name"]) for d in devices.cameras()], st.cam_id)
-        m.set_devices(m.mic_menu, "chooseMic:", [(d["name"], d["name"]) for d in devices.microphones()], st.mic)
+        cams, mics = devices.cameras(), devices.microphones()
+        m.set_devices(m.cam_menu, "chooseCam:", [(d["id"], d["name"]) for d in cams], st.cam_id,
+                      devices.pick_camera(st.cam_id, cams))
+        m.set_devices(m.mic_menu, "chooseMic:", [(d["name"], d["name"]) for d in mics], st.mic,
+                      devices.pick_microphone(st.mic or st.args.mic, mics))
         m.i_stop.setTitle_(T("m_turn_on") if st.stopped else T("m_turn_off"))
         m.i_stop.setImage_(self.N.symbol("video.fill" if st.stopped else "video.slash", 13, self.N.NSFontWeightRegular))
         m.i_desk.setState_(on(self.desk.shown))

@@ -21,7 +21,7 @@ from AppKit import (
     NSView, NSVisualEffectView, NSWindow, NSWorkspace, NSSwitch, NSAnimationContext, NSFontWeightSemibold,
     NSFontWeightRegular, NSFontWeightBold, NSFontWeightMedium,
 )
-from Foundation import NSObject, NSData, NSURL
+from Foundation import NSDictionary, NSObject, NSData, NSURL
 
 try:
     from AppKit import NSGlassEffectView
@@ -146,7 +146,7 @@ S = {
         cam_missing="No camera found", cam_missing_sub="Connect a webcam and it starts by itself",
         not_sent="Not sent — message copied", not_sent_sub="Open the app you talk to and paste it there",
         camera_on="Camera on", camera_on_sub="Following your eyes again",
-        m_cam_pick="Camera", m_mic_pick="Microphone", m_auto="Automatic",
+        m_settings="Settings", m_version="Version", m_cam_pick="Camera", m_mic_pick="Microphone", m_auto="Automatic",
         cam_moved="Camera changed", cam_moved_sub="Recalibrate, so it knows where this one sits",
         already="Gaze Bridge is already running", already_sub="Another copy is open, maybe in another user's account. Quit it, then open this one.",
         m_camera="Show Camera", m_howto="How Gaze Bridge Works…", m_pause="Pause Tracking",
@@ -249,7 +249,7 @@ S = {
         cam_missing="Nenhuma câmara encontrada", cam_missing_sub="Ligue uma webcam e começa sozinho",
         not_sent="Não enviado — mensagem copiada", not_sent_sub="Abra a app com que fala e cole lá",
         camera_on="Câmara ligada", camera_on_sub="A seguir o olhar outra vez",
-        m_cam_pick="Câmara", m_mic_pick="Microfone", m_auto="Automático",
+        m_settings="Definições", m_version="Versão", m_cam_pick="Câmara", m_mic_pick="Microfone", m_auto="Automático",
         cam_moved="Câmara mudada", cam_moved_sub="Calibre de novo, para saber onde esta está",
         already="O Gaze Bridge já está aberto", already_sub="Há outra cópia aberta, talvez na conta de outro utilizador. Feche-a e abra esta.",
         m_camera="Mostrar câmara", m_howto="Como funciona o Gaze Bridge…", m_pause="Pausar",
@@ -1347,9 +1347,13 @@ class MenuBar:
 
         self.i_camera = add(T("m_camera"), "toggleCamera:", icon="camera")
         self.i_pause = add(T("m_pause"), "togglePause:", icon="pause.circle")
+
+        # ---- always there, also while both modes are off
+        m.addItem_(NSMenuItem.sectionHeaderWithTitle_(T("m_settings")))
         self.i_cam_pick = add(T("m_cam_pick"), icon="web.camera")
         self.cam_menu = submenu(self.i_cam_pick)
-        self.mic_menu = submenu(add(T("m_mic_pick"), icon="mic"))
+        self.i_mic_pick = add(T("m_mic_pick"), icon="mic")
+        self.mic_menu = submenu(self.i_mic_pick)
 
         # ---- not proven yet
         x = submenu(add(T("m_lab"), icon="flask"))
@@ -1377,6 +1381,10 @@ class MenuBar:
         self.i_login = add(T("m_login"), "toggleLogin:", icon="power.circle") if APP_PATH else None
         add(T("m_howto"), "howto:", icon="questionmark.circle")
         add(T("m_quit"), "quit:", "q", icon="power")
+        if APP_PATH:
+            info = NSDictionary.dictionaryWithContentsOfFile_(APP_PATH + "/Contents/Info.plist") or {}
+            add(f"{T('m_version')} {info.get('CFBundleShortVersionString', '')} ({info.get('CFBundleVersion', '')})",
+                enabled=False)
         self.item.setMenu_(m)
         self.menu = m
 
@@ -1396,12 +1404,15 @@ class MenuBar:
         show(e and not off, self.x_eyes, self.i_bold, self.i_cursor, self.i_scroll)
         show(e and not off and s["glance"], self.i_phone, self.i_phone_mirror)
         show(h and not off, self.x_hands, self.i_write, self.i_touch)
-        show((e or h) and not off, self.i_camera, self.i_pause, self.i_cam_pick)
+        show((e or h) and not off, self.i_camera, self.i_pause)
         show(not off, self.i_desk)
         show(e or h or off, self.i_stop)
 
-    def set_devices(self, menu, action, found, chosen):
-        """A camera or microphone submenu: Automatic, then what's connected."""
+    def set_devices(self, menu, action, found, chosen, used):
+        """A camera or microphone submenu: Automatic, then what's connected.
+        Its title also names the one that is used."""
+        item, title = (self.i_cam_pick, T("m_cam_pick")) if menu is self.cam_menu else (self.i_mic_pick, T("m_mic_pick"))
+        item.setTitle_(f"{title}: {used['name']}" if used else title)
         menu.removeAllItems()
         chosen = chosen if chosen in [i for i, _ in found] else ""
         for i, name in [("", T("m_auto")), *found]:
