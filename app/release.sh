@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Build a release of Gaze Bridge.app that opens on any Apple Silicon Mac:
-# signed with your Developer ID, notarized by Apple and stapled, then zipped.
+# signed with your Developer ID, notarized by Apple and stapled, in a disk image with
+# an install window (app/make_dmg.py).
 #
 # One-time, on the Mac that signs:
 #   1. ./setup.sh                                  (Python env + models)
@@ -10,8 +11,9 @@
 #      (asks for an app-specific password from appleid.apple.com)
 #
 # Then:
-#   app/release.sh                     -> dist/Gaze-Bridge-<version>-arm64.zip
-#   app/release.sh --publish v1.0.0    -> also creates a GitHub release with it (gh CLI)
+#   app/release.sh                     -> dist/Gaze-Bridge-<version>-arm64.dmg
+#   app/release.sh --build v1.1.0      -> the same, with that version number
+#   app/release.sh --publish v1.1.0    -> also creates a GitHub release with it (gh CLI)
 #
 # Settings (environment):
 #   GAZE_SIGN_IDENTITY   default: the first "Developer ID Application" identity
@@ -26,7 +28,8 @@ VERSION=${2:-$(date +%Y.%m.%d)}
 VERSION=${VERSION#v}
 APP="$ROOT/build/Gaze Bridge.app"
 mkdir -p dist
-ZIP="$ROOT/dist/Gaze-Bridge-$VERSION-arm64.zip"
+DMG="$ROOT/dist/Gaze-Bridge-$VERSION-arm64.dmg"
+ZIP="$ROOT/build/notarize.zip"
 
 GAZE_RELEASE=1 app/build.sh
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
@@ -39,11 +42,17 @@ ditto -c -k --keepParent "$APP" "$ZIP"
 xcrun notarytool submit "$ZIP" --keychain-profile "$PROFILE" --wait
 xcrun stapler staple "$APP"
 rm -f "$ZIP"
-ditto -c -k --keepParent "$APP" "$ZIP"
 spctl --assess --type execute -v "$APP"
-echo "Release: $ZIP"
+
+echo "• Disk image"
+.venv/bin/python app/make_dmg.py "$APP" "$DMG"
+codesign --force --timestamp --sign "$GAZE_SIGN_IDENTITY" "$DMG"
+xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
+xcrun stapler staple "$DMG"
+spctl --assess --type open --context context:primary-signature -v "$DMG"
+echo "Release: $DMG"
 
 if [[ $1 == --publish ]]; then
-  gh release create "v$VERSION" "$ZIP" --title "Gaze Bridge $VERSION" \
-    --notes "Signed and notarized build for Apple Silicon Macs (macOS 14 or later). Unzip, move Gaze Bridge to Applications and open it."
+  gh release create "v$VERSION" "$DMG" --title "Gaze Bridge $VERSION" \
+    --notes "Signed and notarized build for Apple Silicon Macs (macOS 14 or later). Open the download and double-click the eye to install."
 fi

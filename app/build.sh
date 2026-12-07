@@ -25,7 +25,8 @@ IDENTITY=${GAZE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk 
 echo "• Layout"
 rm -rf "$APP"
 mkdir -p "$C/MacOS" "$C/Resources/app"
-clang -O2 -Wall -mmacosx-version-min=14.0 -o "$C/MacOS/Gaze Bridge" app/launcher.c
+clang -O2 -Wall -mmacosx-version-min=14.0 -fobjc-arc -framework AppKit -framework QuartzCore \
+  -o "$C/MacOS/Gaze Bridge" app/launcher.c app/installer.m
 .venv/bin/python app/make_icon.py "$C/Resources/AppIcon.icns" >/dev/null
 cat > "$C/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

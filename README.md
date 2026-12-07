@@ -62,8 +62,8 @@ webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► 
 
 ### Download the app
 
-Grab `Gaze-Bridge-<version>-arm64.zip` from
-[Releases](../../releases), unzip it, move **Gaze Bridge** to Applications and open it.
+Grab `Gaze-Bridge-<version>-arm64.dmg` from [Releases](../../releases), open it and
+double-click the eye. It copies itself to Applications, opens and ejects the download.
 The welcome guide walks you through permissions and calibration.
 
 ### Or run from source
@@ -106,14 +106,15 @@ permissions survive rebuilds), otherwise an ad-hoc signature. Set
 # once, on the Mac that signs:
 xcrun notarytool store-credentials gaze-bridge --apple-id you@example.com --team-id TEAMID
 # then:
-app/release.sh                     # -> dist/Gaze-Bridge-<version>-arm64.zip
-app/release.sh --publish v1.0.0    # ...and publish it as a GitHub release (gh CLI)
+app/release.sh                     # -> dist/Gaze-Bridge-<version>-arm64.dmg
+app/release.sh --publish v1.1.0    # ...and publish it as a GitHub release (gh CLI)
 ```
 
 `release.sh` signs every binary with your **Developer ID Application** certificate,
 hardened runtime and a secure timestamp (`app/entitlements.plist` allows the camera,
 microphone, JIT for Numba/MLX and loading the bundled libraries), sends the app to
-Apple's notary service, staples the ticket and zips it.
+Apple's notary service, staples the ticket and packs it in a disk image. Its install
+window is drawn by `app/make_dmg.py`; the double-click install is `app/installer.m`.
 
 ## Using it
 

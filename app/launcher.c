@@ -3,7 +3,8 @@
    gazebridge.tracker as a child process. Because the app spawns it, macOS
    attributes camera, microphone, Accessibility and Screen Recording access to
    "Gaze Bridge" itself. With --mcp it becomes the MCP server instead, talking
-   to the AI tool that started it over stdin/stdout. Output otherwise goes to ~/.gaze-bridge/gaze-bridge.log. */
+   to the AI tool that started it over stdin/stdout. Opened from the downloaded disk
+   image, it installs itself instead (installer.m). Output otherwise goes to ~/.gaze-bridge/gaze-bridge.log. */
 #include <fcntl.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -15,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "installer.h"
 
 extern char **environ;
 static pid_t child = 0;
@@ -30,6 +32,9 @@ int main(int argc, char **argv) {
     for (int up = 0; up < 2; up++) { char *s = strrchr(contents, '/'); if (s) *s = 0; }  /* .../Contents */
     strlcpy(bundle, contents, sizeof bundle);
     { char *s = strrchr(bundle, '/'); if (s) *s = 0; }                                   /* .../Gaze Bridge.app */
+
+    int mcp_server = argc > 1 && strcmp(argv[1], "--mcp") == 0;
+    if (!mcp_server && install_from_disk_image(bundle)) return 0;
 
     char home[PATH_MAX], py[PATH_MAX], app[PATH_MAX], logdir[PATH_MAX], logf[PATH_MAX];
     snprintf(home, sizeof home, "%s/Resources/python", contents);
@@ -61,7 +66,7 @@ int main(int argc, char **argv) {
     setenv("PATH", newpath, 1);
     chdir(app);
 
-    if (argc > 1 && strcmp(argv[1], "--mcp") == 0) {
+    if (mcp_server) {
         char *mcp[] = { py, "-m", "gazebridge.mcp_server", NULL };
         execv(py, mcp);
         perror("exec");
