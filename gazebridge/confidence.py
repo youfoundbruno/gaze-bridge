@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from .model import head_offset
+from .model import head_offset, held, tilt
 
 LEVELS = ("none", "screen", "window", "element")
 
@@ -26,11 +26,13 @@ class Confidence:
         self.moving = False              # walking, or changing position right now
         self.still_since = None          # in one place since then
         self.far_off = False             # somewhere else entirely: standing, another chair
+        self.tilted = False              # for a minute now, the head is held at another angle than was learned
+        self._angles = collections.deque()
         self._head = collections.deque()
         self._hint_at = self._seen = 0.0
         self.quiet_until = 0.0
 
-    def update(self, model, vec, raw_point, screen, head_out_cm, face=True):
+    def update(self, model, vec, raw_point, screen, head_out_cm, face=True, on_screen=True):
         if not face or model is None or not model.ready or screen not in model.screens:
             self.level, self.reason = "none", "no face / not calibrated"
             return self.level
@@ -46,6 +48,7 @@ class Confidence:
         r = self.scale * err * penalty + 0.7 * spread
         self.radius = r if self.radius is None else 0.85 * self.radius + 0.15 * r
 
+        self._posture(model, vec, screen, on_screen)
         margin = model.classifier.margin(vec)
         cur = LEVELS.index(self.level)
         up = 0.87   # hysteresis: a level is easier to keep than to reach
@@ -57,7 +60,7 @@ class Confidence:
             level = "window"
         else:
             level = "screen" if margin < 0.8 else "none"
-        if level == "element" and ref and (head_offset(vec, ref) > self.FAR_OFF_CM
+        if level == "element" and ref and (self.tilted or head_offset(vec, ref) > self.FAR_OFF_CM
                                            or abs(vec[34] * 10 - ref["t"][2]) > self.DEPTH_CM):
             level = "window"             # standing, much closer or farther: steady, but not yet exact
         self.level = level
@@ -68,6 +71,35 @@ class Confidence:
 
     AWAY_S, SHOW_S, QUIET_S = 3.0, 6.0, 60.0
     MOVING_CM, FAR_OFF_CM, DEPTH_CM = 2.5, 18.0, 12.0
+
+    POSTURE_S, TILT_DEG = 60.0, np.array([10.0, 6.0, 8.0])     # turned, tipped, leaned
+
+    def _posture(self, model, vec, screen, on_screen):
+        """Leaning back, in bed, or the laptop's lid moved: the head is in about the same place but
+        held differently. Judged over a minute of looking at the screen, so a nod, the phone or
+        somebody at the door doesn't count."""
+        now, a = time.time(), self._angles
+        if a and (now - a[-1][0] > 20 or a[-1][1] != screen or self.moving):
+            a.clear()
+            self.tilted = False
+        if (a and now - a[-1][0] < 0.5) or self.moving or not on_screen:
+            return
+        a.append((now, screen, *held(vec, model.screens[screen].ref["k"])))
+        while now - a[0][0] > self.POSTURE_S:
+            a.popleft()
+        if now - a[0][0] < self.POSTURE_S * 0.9 or len(a) < self.POSTURE_S * 0.8:
+            self.tilted = self.tilted and len(a) > 1
+            return
+        usual = np.median([x[2:] for x in a], axis=0)
+        sm = model.screens[screen]
+        off = [tilt(usual, s) / self.TILT_DEG for s in (sm.ref, *sm.spots) if head_offset(vec, s) < self.DEPTH_CM]
+        if len(model.screens) > 1:       # turning the head is how you go to another screen
+            off = [o[1:] for o in off]
+        self.tilted = bool(off) and min(o.max() for o in off) > (0.7 if self.tilted else 1)
+
+    def relearned(self):
+        self._angles.clear()
+        self.tilted = False
 
     def _movement(self, vec, now):
         """Moving: the head hasn't stayed in one place over the last 3 seconds. Nodding or

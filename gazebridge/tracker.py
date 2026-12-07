@@ -36,7 +36,7 @@ from .conditions import Conditions, judge, measure
 from .confidence import Confidence
 from .hands import PhoneGlance
 from .model import (MAX_SPOTS, SAME_SPOT_CM, FixationDetector, HeadPointer, HeadRefine, MultiScreenModel,
-                    OneEuro, features, head_offset_cm)
+                    OneEuro, features, stance, stances_apart)
 
 HOME = Path(os.environ.get("GAZE_BRIDGE_HOME", Path.home() / ".gaze-bridge"))
 CROPS = HOME / "crops"
@@ -277,15 +277,15 @@ class State:
 
     def add_spot(self, n0):
         """Keep the samples from n0 on as a new head position for their screen. It replaces
-        one from about the same place, or the oldest when there are too many."""
+        one from about the same place with the head held alike, or the oldest when there are too many."""
         with self.lock:
             X, D, S = np.array(self.calib_X), np.array(self.calib_D), np.array(self.calib_S)
-            where = lambda m: np.median(X[m][:, [32, 33, 34]], axis=0) * 10
             mine = np.arange(len(X)) >= n0
+            how = self.model.screens[D[-1]].ref["k"] if D[-1] in self.model.screens else 0.0
             bias = self.model.bias(D[-1])
             self.calib_Y[n0:] = [np.asarray(y, float) - bias for y in self.calib_Y[n0:]]
             old = sorted(set(S[(D == D[-1]) & ~mine].tolist()) - {0})
-            drop = {k for k in old if head_offset_cm(where(S == k), where(mine)) < SAME_SPOT_CM}
+            drop = {k for k in old if stances_apart(stance(X[S == k], how), stance(X[mine], how)) < SAME_SPOT_CM}
             old = [k for k in old if k not in drop]
             drop |= set(old[:max(0, len(old) - MAX_SPOTS + 1)])
             S[mine] = max(S[~mine].tolist() + [0]) + 1
@@ -295,6 +295,7 @@ class State:
                 v = getattr(self, name)
                 setattr(self, name, [v[i] for i in keep])
         self.learn_spots()
+        self.conf.relearned()
 
     def refit(self, log_it=True):
         with self.lock:
@@ -623,10 +624,12 @@ def camera_loop(st: State, cap):
                     g = st.headptr.update(s.yaw, s.pitch, disp[0], now)
                     st.conf.level, st.conf.radius = "element", 40.0   # you steer it precisely
                 else:
+                    b = disp[0]                     # well outside it: on the phone, or talking to someone
+                    on = -0.4 < (p[0] - b["x"]) / b["w"] < 1.4 and -0.4 < (p[1] - b["y"]) / b["h"] < 1.4
                     p = macos.clamp_to_displays(p[0], p[1], disp)
                     st.raw_gaze = p
                     with st.lock:                   # a refit on another thread swaps the screens
-                        st.conf.update(model, s.vec, p, st.screen, st.head_out)
+                        st.conf.update(model, s.vec, p, st.screen, st.head_out, on_screen=on)
                     g = st.filter(p, now)
                     if st.refine is not None:
                         g = st.refine.update(g, s.yaw, s.pitch)
@@ -2138,14 +2141,17 @@ class UI:
         seen = list(st.recent_samples)
         if not seen:
             return None
-        t = seen[-1].vec[[32, 33, 34]] * 10
+        if st.screen not in st.model.screens:
+            return None
+        here = stance([s.vec for s in seen], st.model.screens[st.screen].ref["k"])
         self._offered = [o for o in self._offered if now - o[0] < self.OFFER_EVERY]
-        return None if any(o[1] == st.screen and head_offset_cm(t, o[2]) < 10 for o in self._offered) else (now, st.screen, t)
+        return None if any(o[1] == st.screen and stances_apart(here, o[2]) < (6 if st.conf.tilted else 10)
+                           for o in self._offered) else (now, st.screen, here)
 
     def _tick_offer(self, hide):
         """You've settled somewhere new: offer to learn it. After half a minute when you just
         sit a bit differently, after a few seconds when it's another place altogether (you
-        stood up). Looking at the offer is enough to start; looking away lets it go, and from
+        stood up), and after a minute when only your head is held differently (leaning back). Looking at the offer is enough to start; looking away lets it go, and from
         that place it won't be back for long."""
         st, now = self.st, time.time()
         busy = hide or self.listening or not st.face or not st.model.ready or st.headptr is not None \
@@ -2154,8 +2160,9 @@ class UI:
         o = self._offer
         if o is None:
             away, still = st.conf.away_since, st.conf.still_since
-            if busy or not away or not still or self.guide.visible or not st.conf.guidance or now < self._offer_next \
-                    or now - max(away, still) < (self.OFFER_FAR if st.conf.far_off else self.OFFER_AFTER):
+            if busy or not still or self.guide.visible or not st.conf.guidance or now < self._offer_next \
+                    or not (st.conf.tilted or away and
+                            now - max(away, still) >= (self.OFFER_FAR if st.conf.far_off else self.OFFER_AFTER)):
                 return
             d = self.N.active_display(st)
             if self._looks_at_top(d):             # reading there: don't start by accident

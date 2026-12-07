@@ -290,6 +290,44 @@ def head_offset_cm(a, b) -> float:
     return float(math.sqrt(dx * dx + dy * dy + dz * dz / 4))
 
 
+def follow(X) -> float:
+    """How much this person's head tips along when their eyes look up or down."""
+    e, p = np.asarray(X)[:, 3], np.asarray(X)[:, 5]
+    e = e - e.mean()
+    return float(np.clip((e * (p - p.mean())).sum() / ((e ** 2).sum() + 0.002 * len(e)), -1.5, 1.5))
+
+
+def held(X, k):
+    """How the head is held, in degrees: turned, tipped, leaned. Tipped counts only beyond what
+    the eyes explain: looking down tips head and eyes the same way, leaning back tips the head
+    one way and the eyes make up for it."""
+    X = np.asarray(X)
+    return np.degrees(np.stack([X[..., 4], X[..., 5] - k * X[..., 3], X[..., 31]], axis=-1))
+
+
+def stance(X, k=0.0) -> dict:
+    """Where the head was (cm), and how it was held while looking around a screen."""
+    X = np.asarray(X)
+    a = held(X, k)
+    return dict(t=np.median(X[:, [32, 33, 34]], axis=0) * 10, yaw=float(np.median(a[:, 0])), k=k,
+                angle=np.median(a, axis=0), lo=np.percentile(a, 5, axis=0), hi=np.percentile(a, 95, axis=0))
+
+
+def tilt(angle, s):
+    """Degrees beyond how the head was usually held there."""
+    return np.maximum(s["lo"] - angle, 0) + np.maximum(angle - s["hi"], 0)
+
+
+def apart(x, s) -> float:
+    """How far from a learned position, in cm. A degree of tipping or leaning the head beyond
+    what was usual there counts as a centimetre."""
+    return math.hypot(head_offset(x, s), *tilt(held(x, s["k"]), s)[1:])
+
+
+def stances_apart(a, b) -> float:
+    return math.hypot(head_offset_cm(a["t"], b["t"]), max(0.0, float(np.abs(a["angle"] - b["angle"])[1:].max()) - 2))
+
+
 SAME_SPOT_CM = 5.0
 MAX_SPOTS = 4                          # per screen; the oldest makes room
 
@@ -353,9 +391,9 @@ class ScreenModel:
         if not self.spots:
             return np.ones(2), np.zeros(2)
         spots = list(self.spots)
-        if min(head_offset_cm(s["t"], self.ref["t"]) for s in spots) > SAME_SPOT_CM:
-            spots.append(dict(t=self.ref["t"], a=np.ones(2), b=np.zeros(2)))
-        d2 = np.array([head_offset(x, s) ** 2 for s in spots])
+        if min(stances_apart(s, self.ref) for s in spots) > SAME_SPOT_CM:
+            spots.append(dict(self.ref, a=np.ones(2), b=np.zeros(2)))
+        d2 = np.array([apart(x, s) ** 2 for s in spots])
         w = np.exp(-(d2 - d2.min()) / SAME_SPOT_CM ** 2)
         w /= w.sum()
         return sum(k * s["a"] for k, s in zip(w, spots)), sum(k * s["b"] for k, s in zip(w, spots))
@@ -436,10 +474,7 @@ class MultiScreenModel:
         keep = np.isin(D, list(self.screens))
         self.classifier.fit(X[keep], D[keep])
         # Typical head position/angle per screen, for confidence and "move back" hints.
-        self.head_ref = {int(d): dict(t=np.median(X[D == d][:, [32, 33, 34]], axis=0) * 10,
-                                      yaw=float(np.degrees(np.median(X[D == d][:, 4]))),
-                                      pitch=float(np.degrees(np.median(X[D == d][:, 5]))))
-                         for d in self.screens}
+        self.head_ref = {int(d): stance(X[D == d], follow(X[D == d])) for d in self.screens}
         for d, sm in self.screens.items():
             sm.ref = self.head_ref[int(d)]
         if clean and len(self.screens) > 1:
@@ -475,9 +510,7 @@ class MultiScreenModel:
                 um, rm = u.mean(0), r.mean(0)
                 k1 = ((u - um) * (r - rm)).sum(0) / (((u - um) ** 2).sum(0) + 0.1 * len(u))
                 a = np.clip(1 + k1 / 300, 0.6, 1.6)
-                sm.spots.append(dict(t=np.median(X[m][:, [32, 33, 34]], axis=0) * 10, a=a,
-                                     b=Y[m].mean(0) - a * P.mean(0),
-                                     yaw=float(np.degrees(np.median(X[m][:, 4])))))
+                sm.spots.append(dict(stance(X[m], sm.ref["k"]), a=a, b=Y[m].mean(0) - a * P.mean(0)))
                 moves.append(np.median(X[m][:, HEAD_IDX], axis=0) - self.classifier.centroids[self.classifier.ids.index(d)])
         self.classifier.moves = np.array(moves)
 
@@ -486,7 +519,7 @@ class MultiScreenModel:
         sm = self.screens.get(screen)
         if sm is None or sm.ref is None:
             return None
-        return min([sm.ref, *sm.spots], key=lambda s: head_offset(x, s))
+        return min([sm.ref, *sm.spots], key=lambda s: apart(x, s))
 
     def predict(self, x, sticky=True):
         d = self.classifier.classify(x, sticky)

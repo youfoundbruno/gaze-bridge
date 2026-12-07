@@ -218,7 +218,9 @@ hidden while you calibrate.
 - **Sitting differently, or standing?** If you stay well away from your usual spot for about
   half a minute, or about 10 seconds when it's somewhere else altogether (you stood up, another
   chair), a pill at the top offers a quick calibration: keep looking at it and 5 dots
-  (about 10 seconds) teach it this position too. It's remembered next to the first one, up
+  (about 10 seconds) teach it this position too. The same goes when your head stays in place but you hold it
+  differently for about a minute: leaning back, working in bed, or after tilting the screen.
+  Nodding or looking at your phone doesn't count. It's remembered next to the first one, up
   to 4 per screen. Back in a learned position, there's nothing to do.
   Ignore the offer and it won't come back for that position for half an hour. Until a position
   is learned, it selects windows there, not single elements. It never asks while you're moving. You can also start it
