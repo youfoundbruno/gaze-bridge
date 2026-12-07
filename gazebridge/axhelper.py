@@ -45,6 +45,10 @@ def main():
                 info = {"result": controls.set_value(q["of"], q["value"])}
             elif cmd in ("alive", "focus"):
                 info = {"result": getattr(controls, cmd)(q["of"])}
+            elif cmd == "go":
+                info = controls.go(q["way"])
+            elif cmd == "undo":
+                info = controls.undo() if q["ours"] else controls.app_undo()
             elif cmd == "find_file":
                 info = {"result": controls.find_file(q["of"], q["text"])}
             elif cmd == "next_field":

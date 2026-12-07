@@ -72,6 +72,12 @@ def input_age() -> float:
                                                          Quartz.kCGAnyInputEventType)
 
 
+def acted_age() -> float:
+    """Seconds since a key or the mouse button was last pressed."""
+    return min(Quartz.CGEventSourceSecondsSinceLastEventType(Quartz.kCGEventSourceStateHIDSystemState, e)
+               for e in (Quartz.kCGEventKeyDown, Quartz.kCGEventLeftMouseDown))
+
+
 def tidy(folder, days: float):
     """Delete our screenshots older than this."""
     for p in Path(folder).glob("*.png"):

@@ -66,7 +66,13 @@ def at(x, y) -> dict:
     """The control under a point: {kind: text | choice | menu | radio | switch | slider | number |
     date | time | datetime | month | week | color | list | file, ...}, or {} when it's something else."""
     el = macos.find_element_at(x, y)
-    return _describe(el) or (_describe(_deeper(el, x, y)) if el is not None and _role(el) in ("AXGroup", "AXWebArea") else {})
+    got = _describe(el)
+    if not got and el is not None and _in_page(el):
+        time.sleep(0.05)                   # Chrome's first answer at a new place can be a rough one
+        again = macos.find_element_at(x, y)
+        if again != el:
+            el, got = again, _describe(again)
+    return got or (_describe(_deeper(el, x, y)) if el is not None and _role(el) in ("AXGroup", "AXWebArea") else {})
 
 
 def _deeper(el, x, y, max_nodes=400):
@@ -159,6 +165,12 @@ def _num(v):
         return None
 
 
+def _half(part):
+    """A or P: what an AM/PM part says, or None."""
+    said = re.match(r"\s*([ap])\.?\s?m", _text(_attr(part, "AXValueDescription")) or "", re.I)
+    return said[1].upper() if said else None
+
+
 def _when(el) -> dict:
     """A date or time field: its kind, and its value as text (2026-12-24T09:45)."""
     v = _attr(el, "AXValue")
@@ -175,8 +187,16 @@ def _when(el) -> dict:
     if not all(v for k, v in got.items() if k in ("day", "month", "year", "week")):
         return dict(kind=kind, value=None)
     n = {k: int(v or 0) for k, v in got.items()}
-    if kind == "time":
-        return dict(kind=kind, value=None)
+    hour, clock = n.get("hour", 0), None
+    half = next((_half(p) for k, p in parts if k == "ampm"), "")
+    if half:
+        hour = hour % 12 + (12 if half == "P" else 0)
+    if half is not None and n.get("hour", 0) + n.get("minute", 0):
+        clock = "%02d:%02d" % (hour, n.get("minute", 0))
+    if kind == "time":                 # an empty one reads as 00:00
+        return dict(kind=kind, value=clock)
+    if kind == "datetime":
+        return dict(kind=kind, value="%04d-%02d-%02d" % (n["year"], n["month"], n["day"]) + (f"T{clock}" if clock else ""))
     return dict(kind=kind, value="%04d-W%02d" % (n["year"], n["week"]) if kind == "week" else
                 "%04d-%02d-%02d" % (n["year"], n["month"], n.get("day", 1)) if kind != "month" else "%04d-%02d" % (n["year"], n["month"]))
 
@@ -272,22 +292,39 @@ def _items(menu) -> list:
     return out
 
 
-def _menu_open(pid):
-    """The bounds of the menu this app has open, or None."""
-    return next((w["kCGWindowBounds"] for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0) or []
-                 if w.get("kCGWindowLayer") == MENU_LEVEL and w.get("kCGWindowOwnerPID") == pid), None)
+def _menus(pid):
+    """What is at three heights of every menu window this app has on screen: a menu, or None
+    if it couldn't be read. Chrome leaves the windows of closed panels behind, unseen: what's
+    found there is the page (or another app) below, and they don't count."""
+    for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0) or []:
+        if w.get("kCGWindowLayer") != MENU_LEVEL or w.get("kCGWindowOwnerPID") != pid:
+            continue
+        b = w["kCGWindowBounds"]
+        for y in (12, b["Height"] / 2, b["Height"] - 12):
+            err, hit = AXUIElementCopyElementAtPosition(macos._SYSTEM, b["X"] + b["Width"] / 2, b["Y"] + y, None)
+            if err != 0 or hit is None:
+                yield None
+                continue
+            for _ in range(40):
+                role = _role(hit)
+                if role in ("AXMenu", "AXWindow", "AXApplication", None):
+                    break
+                hit = _attr(hit, "AXParent")
+            if role == "AXMenu":
+                yield hit
+            elif role is None:
+                yield None
+
+
+def _menu_open(pid) -> bool:
+    return any(True for _ in _menus(pid))
 
 
 def _find_menu(el):
     """The menu a control just opened: what's on screen, or its own, or one made by a web page."""
-    b = _menu_open(AXUIElementGetPid(el, None)[1])
-    if b is not None:
-        for y in (12, b["Height"] / 2, b["Height"] - 12):
-            err, hit = AXUIElementCopyElementAtPosition(macos._SYSTEM, b["X"] + b["Width"] / 2, b["Y"] + y, None)
-            while err == 0 and hit is not None and _role(hit) == "AXMenuItem":
-                hit = _attr(hit, "AXParent")
-            if err == 0 and hit is not None and _role(hit) == "AXMenu":
-                return hit
+    menu = next((m for m in _menus(AXUIElementGetPid(el, None)[1]) if m is not None), None)
+    if menu is not None:
+        return menu
     for k in _attr(el, "AXChildren") or []:
         if _role(k) == "AXMenu" and _attr(k, "AXChildren"):
             return k
@@ -349,7 +386,27 @@ def still_open(n) -> bool:
     if _role(_options[2]) == "AXList":
         return _frame(_options[2]) is not None
     # its window takes a moment to appear
-    return time.time() - n < 0.6 or _menu_open(AXUIElementGetPid(_options[1][0][0], None)[1]) is not None
+    return time.time() - n < 0.6 or _menu_open(AXUIElementGetPid(_options[1][0][0], None)[1])
+
+
+def _before_choice(el):
+    """How a list, radio group or drop-down was, for undo. A menu that does things has nothing
+    ticked: that's for the app's own undo."""
+    if _held is None:
+        return None
+    ctl, kind = _held[1:]
+    pid = AXUIElementGetPid(ctl, None)[1]
+    if kind == "list":
+        if _last and _last[1] == "rows" and _last[2] == ctl and _last[4:] == (_held[0],):
+            return _last               # ticking several: back to how it all was
+        return (pid, "rows", ctl, [bool(_attr(k, "AXSelected")) for k in _attr(ctl, "AXChildren") or []], _held[0])
+    if kind == "radio":
+        on = next((e for e, _ in _options[1] if _attr(e, "AXValue") in (1, True, "1")), None)
+        return (pid, "press", on, True) if on is not None else None
+    if kind == "choice":
+        now = _text(_attr(ctl, "AXValue"), 80) or next((name for e, name in _options[1] if _attr(e, "AXMenuItemMarkChar")), None)
+        return (pid, "choice", ctl, now if now in [name for _, name in _options[1]] else None)
+    return None
 
 
 def choose(n, i, name) -> dict:
@@ -357,9 +414,11 @@ def choose(n, i, name) -> dict:
     menu gives its options instead."""
     if _options[0] != n or not 0 <= i < len(_options[1]):
         return {}
+    global _last
     el, was = _options[1][i]
     if was != name or not still_open(n):
         return {}
+    _last = _before_choice(el)
     sub = next((k for k in _attr(el, "AXChildren") or [] if _role(k) == "AXMenu"), None)
     if sub is not None:
         return _list(_options[2], _attr(sub, "AXChildren") or [])
@@ -370,7 +429,7 @@ def choose(n, i, name) -> dict:
         pid = AXUIElementGetPid(el, None)[1]
         if done and _options[2] is not None and _role(_options[2]) != "AXList":
             time.sleep(0.25)
-            if _menu_open(pid) is not None and _front() == pid:
+            if _menu_open(pid) and _front() == pid:
                 macos.key(53)          # Chrome takes the choice but leaves its menu up: Esc
         return dict(done=done)
     f = _frame(el)                     # an option of a web list: a real click, if it's in view
@@ -392,6 +451,87 @@ def close(n):
     """Close the menu without choosing."""
     if _options[0] == n and _options[2] is not None and still_open(n) and _role(_options[2]) == "AXMenu":
         AXUIElementPerformAction(_options[2], "AXCancel")
+
+
+# ---------------------------------------------------------------- back, forward, undo
+GO = {"back": re.compile(r"(go )?back|voltar|retroceder|recuar|para tr[aá]s|atr[aá]s|ir atr[aá]s|pr[eé]c[eé]dente?|retour|zur[uü]ck|indietro", re.I),
+      "forward": re.compile(r"(go )?forward|avan[cç]ar|para a frente|adelante|ir adelante|suivante?|avancer|vorw[aä]rts|avanti", re.I)}
+_last = None                           # what undo would put back: (app, what, element, how it was)
+
+
+def go(way) -> dict:
+    """Back or forward with the front app's own menu item, so any keyboard layout will do.
+    {done} or {none: True} when there's nowhere to go or the app has no such thing."""
+    global _last
+    pid = _front()
+    bar = _attr(macos.AXUIElementCreateApplication(pid), "AXMenuBar") if pid else None
+    t = time.time()
+    for top in (_attr(bar, "AXChildren") or [])[1:] if bar is not None else []:
+        for menu in _attr(top, "AXChildren") or []:
+            for item in (_attr(menu, "AXChildren") or [])[:40]:
+                if GO[way].fullmatch(_text(_attr(item, "AXTitle")) or "") or \
+                        _text(_attr(item, "AXIdentifier")) == f"go{way.capitalize()}:":
+                    if _attr(item, "AXEnabled") is False or AXUIElementPerformAction(item, "AXPress") not in PRESSED:
+                        return dict(none=True)
+                    _last = (pid, "go", None, "forward" if way == "back" else "back")
+                    return dict(done=True)
+        if time.time() - t > 1.5:
+            break
+    return dict(none=True)
+
+
+def app_undo() -> dict:
+    """⌘Z, with the key that types a z on this keyboard: on a French one, the usual key is a W."""
+    from AppKit import NSEvent
+    if _front() is None:
+        return {}
+    for code in (6, 16, 13, *range(51)):
+        e = Quartz.CGEventCreateKeyboardEvent(None, code, True)
+        Quartz.CGEventSetFlags(e, 0)
+        if str(NSEvent.eventWithCGEvent_(e).charactersIgnoringModifiers() or "").lower() == "z":
+            macos.key(code, cmd=True)
+            return dict(done=True)
+    return {}
+
+
+def undo() -> dict:
+    """Put back what was changed last here: a switch, slider, number, date, choice, or going back.
+    {} when that isn't possible."""
+    global _held, _last
+    was, _last = _last, None
+    if was is None or _front() != was[0]:
+        return {}
+    what, el, old = was[1:4]
+    if what == "go":
+        got = go(old)
+        _last = None
+        return got
+    if old is None or _role(el) is None:
+        return {}
+    if what == "rows":
+        rows = [k for k in _attr(el, "AXChildren") or []]
+        done = len(rows) == len(old)
+        for k, on in zip(rows, old) if done else ():
+            if bool(_attr(k, "AXSelected")) != on:
+                done = AXUIElementPerformAction(k, "AXPress") in PRESSED and done
+                time.sleep(0.05)
+        return dict(done=done)
+    if what == "press":                # the radio button that was on
+        return dict(done=AXUIElementPerformAction(el, "AXPress") in PRESSED)
+    _held = (time.time(), el, what)
+    n = _held[0]
+    if what in ("choice", "menu"):
+        AXUIElementSetMessagingTimeout(el, 0.4)
+        AXUIElementPerformAction(el, "AXPress")
+        got = options(n)
+        i = next((i for i, o in enumerate(got.get("options", [])) if o["name"] == old), None)
+        done = i is not None and bool(choose(got["id"], i, old).get("done"))
+        if got and not done:
+            close(got["id"])
+    else:
+        done = set_value(n, old)
+    _last = None
+    return dict(done=done)
 
 
 def alive(n) -> bool:
@@ -471,11 +611,22 @@ def _set_when(el, value, pid) -> bool:
         want.update(hour=(h - 1) % 12 + 1 if half else h, minute=int(clock[3:5]), second=0, ampm="P" if h >= 12 else "A")
     if not focus(_held[0]):
         return False
-    for k, p in parts:
-        if k in want and not _type(p, want[k] if k == "ampm" else f"{want[k]:04d}" if k == "year" else f"{want[k]:02d}", pid):
-            return False
-    time.sleep(0.2)
-    return all(_num(_attr(p, "AXValue")) == want[k] for k, p in parts if k in want and k != "ampm")
+
+    def right(k, p):
+        return _half(p) in (want[k], None) if k == "ampm" else _num(_attr(p, "AXValue")) == want[k]
+    for again in (False, True):            # Safari can miss a key
+        for k, p in parts:
+            if k not in want or (again and right(k, p)):
+                continue
+            if not _type(p, want[k] if k == "ampm" else f"{want[k]:04d}" if k == "year" else f"{want[k]:02d}", pid):
+                return False
+            end = time.time() + 0.4        # let it take the last digit before the next part
+            while not right(k, p) and time.time() < end:
+                time.sleep(0.03)
+        time.sleep(0.2)
+        if all(right(k, p) for k, p in parts if k in want):
+            return True
+    return False
 
 
 def _set_color(el, value) -> bool:
@@ -483,18 +634,23 @@ def _set_color(el, value) -> bool:
     rgb = [int(value[i:i + 2], 16) for i in (1, 3, 5)]
     if not focus(_held[0]):
         return False
-    AXUIElementSetMessagingTimeout(el, 0.5)
-    AXUIElementPerformAction(el, "AXPress")
-    end, boxes = time.time() + 2, []
-    while len(boxes) != 3 and time.time() < end:
-        time.sleep(0.1)
-        boxes = [b for k in _attr(el, "AXChildren") or [] for b in _inside(k)[0] if _role(b) == "AXTextField"]
     pid = AXUIElementGetPid(el, None)[1]
-    done = len(boxes) == 3 and all(_type(b, str(v), pid, clear=True) for b, v in zip(boxes, rgb))
+
+    def boxes():
+        return [b for k in _attr(el, "AXChildren") or [] for b in _inside(k)[0] if _role(b) == "AXTextField"]
+    if len(boxes()) != 3:                  # else its panel is open already
+        AXUIElementSetMessagingTimeout(el, 0.5)
+        AXUIElementPerformAction(el, "AXPress")
+        end = time.time() + 2.5
+        while len(boxes()) != 3 and time.time() < end:
+            time.sleep(0.1)
+        time.sleep(0.3)                    # it takes the keys a moment after it's shown
+    three = boxes()
+    done = len(three) == 3 and all(_type(b, str(v), pid, clear=True) for b, v in zip(three, rgb))
     time.sleep(0.15)
     if _front() == pid:
         macos.key(macos.KEY_RETURN if done else 53)
-        time.sleep(0.25)
+        time.sleep(0.3)
     got = re.findall(r"[\d.]+", _text(_attr(el, "AXValue")) or "")
     return done and len(got) >= 3 and all(abs(float(g) * 255 - v) < 2 for g, v in zip(got, rgb))
 
@@ -527,8 +683,24 @@ def find_file(n, text) -> bool:
 
 def set_value(n, value) -> bool:
     """Set the held switch, slider, number, date, time or colour. True only when it took."""
+    global _last
     if _held is None or _held[0] != n:
         return False
+    el, kind = _held[1:]
+    if kind == "switch":
+        old = _attr(el, "AXValue") in (1, True, "1")
+    elif kind == "color":
+        rgb = re.findall(r"[\d.]+", _text(_attr(el, "AXValue")) or "")[:3]
+        old = "#" + "".join(f"{round(float(v) * 255):02x}" for v in rgb) if len(rgb) == 3 else None
+    else:
+        old = _when(el).get("value") if _role(el) in DATES else _num(_attr(el, "AXValue"))
+    done = _set_value(n, value)
+    if _last is None or _last[4:] != (n,):             # nudged step by step: back to the start
+        _last = (AXUIElementGetPid(el, None)[1], kind, el, old, n)
+    return done
+
+
+def _set_value(n, value) -> bool:
     el, kind = _held[1:]
     pid = AXUIElementGetPid(el, None)[1]
     if kind in ("date", "time", "datetime", "month", "week"):

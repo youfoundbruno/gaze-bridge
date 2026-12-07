@@ -386,6 +386,7 @@ class VoiceController:
         if not app or not macos.wait_front(app, 1.0) or not macos.paste_items([("text", text)], only_in=app):
             return self._not_sent(text, "the text field's app isn't in front")
         self._typed_in = app
+        self.st.undo = (0.0, None)           # the app's own undo takes the words out
         self.hud("typed", text=text)
 
     def _likely(self, mode):
@@ -438,6 +439,7 @@ class VoiceController:
             sound("Basso")
             return self.hud("not_understood", text=text)
         ok = self.ax.call({"cmd": "set_value", "of": c["id"], "value": value}).get("result")
+        self.st.undo = (time.time(), c.get("bundle_id")) if ok else (0.0, None)
         if not ok:
             sound("Basso")
         self.hud("done" if ok else "changed", text=text.strip(" .") if ok else "")

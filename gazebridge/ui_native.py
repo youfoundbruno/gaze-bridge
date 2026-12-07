@@ -155,6 +155,8 @@ S = {
         listening_datetime="Say a day and time, like “tomorrow at 3 pm”", listening_month="Say a month, like “March 2027”",
         listening_week="Say “next week” or a week number", listening_number="Say a number, more or less",
         listening_color="Say a colour", listening_file="Say part of the file's name", list_done="Done",
+        went_back="Back", went_forward="Forward", no_back="Nothing to go back to", no_forward="Nothing to go forward to",
+        undone="Undone", no_undo="Can't undo that", no_undo_sub="Change it back by hand",
         not_set="It didn't take that", not_set_sub="This field may not allow that value",
         find_file="Pick your file", find_file_sub="Pinch it, then Open", say_hour="And at what time?",
         say_hour_sub="Pinch the hour, or hold and say it", listening_switch="Say on or off",
@@ -215,6 +217,8 @@ S = {
         g_palm="✋  Open palm, hold 1 s — pause / resume",
         g_thumb="👍  Thumbs up — next field, or Return",
         g_vee="✌️  Two fingers up or down — scroll (also leaves the wand)",
+        g_down="👎  Thumbs down — undo",
+        g_flick="✌️  Two fingers flicked left / right — back / forward",
         g_swipe="✋  Fast sideways swipe — next / previous desktop",
         g_drop="📲  Drag onto “Send to iPhone” — AirDrop",
         g_write="✍️  Hold right ⇧ and pinch — write in the air",
@@ -281,6 +285,8 @@ S = {
         listening_datetime="Diga o dia e a hora, como “amanhã às 15h”", listening_month="Diga um mês, como “março de 2027”",
         listening_week="Diga “próxima semana” ou o número da semana", listening_number="Diga um número, mais ou menos",
         listening_color="Diga uma cor", listening_file="Diga parte do nome do ficheiro", list_done="Concluído",
+        went_back="Atrás", went_forward="Avançar", no_back="Não há nada atrás", no_forward="Não há nada à frente",
+        undone="Desfeito", no_undo="Não dá para desfazer", no_undo_sub="Volte a mudar à mão",
         not_set="Não foi aceite", not_set_sub="Este campo pode não permitir esse valor",
         find_file="Escolha o ficheiro", find_file_sub="Aponte, junte os dedos e depois Abrir", say_hour="E a que horas?",
         say_hour_sub="Escolha a hora, ou segure e diga", listening_switch="Diga ligar ou desligar",
@@ -341,6 +347,8 @@ S = {
         g_palm="✋  Palma aberta 1 s — pausar / retomar",
         g_thumb="👍  Polegar para cima — campo seguinte, ou Enter",
         g_vee="✌️  Dois dedos para cima ou baixo — deslocar (também sai da varinha)",
+        g_down="👎  Polegar para baixo — desfazer",
+        g_flick="✌️  Dois dedos, gesto rápido à esquerda / direita — atrás / avançar",
         g_swipe="✋  Varrer rápido para o lado — secretária seguinte / anterior",
         g_drop="📲  Arrastar para “Enviar para o iPhone” — AirDrop",
         g_write="✍️  Manter ⇧ direito e fazer pinça — escrever no ar",
@@ -1646,7 +1654,7 @@ class MenuBar:
         sub = submenu(self.i_guide)
         guide = {key: add(T(key), enabled=False, icon=icon, to=sub) for icon, key in (
             ("hand.point.up.left", "g_point"), ("hand.pinch", "g_drag"), ("mic", "g_talk"), ("hand.tap", "g_tap"),
-            ("hand.raised.fingers.spread", "g_palm"), ("hand.thumbsup", "g_thumb"), ("arrow.up.and.down", "g_vee"),
+            ("hand.raised.fingers.spread", "g_palm"), ("hand.thumbsup", "g_thumb"), ("hand.thumbsdown", "g_down"), ("arrow.up.and.down", "g_vee"), ("chevron.left.chevron.right", "g_flick"),
             ("arrow.left.and.right", "g_swipe"), ("iphone.gen3.radiowaves.left.and.right", "g_drop"),
             ("hand.draw", "g_write"))}
         self.i_tap, self.i_gwrite = guide["g_tap"], guide["g_write"]

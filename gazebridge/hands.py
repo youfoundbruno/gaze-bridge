@@ -68,7 +68,10 @@ class Hands:
         self._wand_until = 0.0
         self._wand_pinch = False
         self._thumb_since = None
+        self._down_since = None
         self._xs = []
+        self._flick = []         # (time, x, y) while two fingers are up
+        self._flick_rest = True  # the hand came to rest since the last flick
         self._swipe_block = 0.0
         self.touch_frame = None      # iPhone Mirroring window while air touch is on
         self._touch_pinch = False
@@ -237,11 +240,43 @@ class Hands:
         st.update(seen=True, t=now, x=sum(xs) / len(xs), y=sum(ys) / len(ys),
                   box=(min(xs), min(ys), max(xs), max(ys)), pose=pose, hint=hint)
 
-    def _thumb(self, now, ev):
-        self._thumb_since = self._thumb_since or now
-        if now - self._thumb_since > 0.6:
-            ev.append(("enter", None))
-            self._thumb_since = now + 2.0
+    def _thumb(self, up, now, ev):
+        """Thumb held up: Return or the next field. Held down: undo."""
+        if up:
+            self._down_since, self._thumb_since = None, self._thumb_since or now
+            if now - self._thumb_since > 0.6:
+                ev.append(("enter", None))
+                self._thumb_since = now + 2.0
+        else:
+            self._thumb_since, self._down_since = None, self._down_since or now
+            if now - self._down_since > 0.7:
+                ev.append(("undo", None))
+                self._down_since = now + 1.5
+
+    FLICK_V = 1.3             # camera widths per second
+
+    def _flicked(self, x, y, now, ev) -> bool:
+        """Two fingers flicked sideways: back or forward. True while moving sideways, so it
+        doesn't scroll too. The way back to the middle doesn't count."""
+        f = self._flick
+        if f and now - f[-1][0] > 0.15:
+            f.clear()
+        f.append((now, x, y))
+        while now - f[0][0] > 0.6:
+            f.pop(0)
+        last = [q for q in f if now - q[0] <= 0.2]
+        dt = last[-1][0] - last[0][0]
+        if len(last) < 3 or dt < 0.08:
+            return now < self._swipe_block
+        vx, vy = (x - last[0][1]) / dt, (y - last[0][2]) / dt
+        if now > self._swipe_block and abs(vx) < 0.35 and abs(vy) < 0.35:
+            self._flick_rest = True
+        sideways = abs(vx) > 2 * abs(vy)
+        if sideways and abs(vx) > self.FLICK_V and abs(x - last[0][1]) > 0.12 and self._flick_rest and now > self._swipe_block \
+                and now - f[0][0] > 0.3:
+            ev.append(("go", "forward" if vx > 0 else "back"))
+            self._swipe_block, self._flick_rest = now + 0.8, False
+        return now < self._swipe_block or (sideways and abs(vx) > 0.5)
 
     def _gestures(self, h, ar, pinch, ext, u, v, now):
         """Hand poses (gestures on):
@@ -252,6 +287,8 @@ class Hands:
            two fingers up, move      -> scroll
            open palm, hold 1 s       -> pause / resume
            thumbs up, hold 0.6 s     -> next field of a form, else Return (send / confirm)
+           thumbs down, hold 0.7 s   -> undo
+           two fingers, flick aside  -> left: back, right: forward
            open hand, fast sideways  -> next / previous desktop (Space)"""
         ev = []
         index, middle, ring, pinky = ext
@@ -261,6 +298,7 @@ class Hands:
         point = index and not middle and not ring and not pinky
         vee = index and middle and not ring and not pinky
         thumbs_up = not any(ext) and thumb_out and h[4].y < min(h[i].y for i in (6, 10, 14, 18)) - 0.04
+        thumbs_down = not any(ext) and thumb_out and h[4].y > max(h[i].y for i in (5, 6, 10, 14, 17, 18)) + 0.04
 
         if self.palm_only:
             if palm:
@@ -293,11 +331,11 @@ class Hands:
             if palm and not self.wand.talking:
                 self.wand.stop()
                 ev.append(("wand", False))
-            elif thumbs_up and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
-                self._thumb(now, ev)              # Return; the pointer waits
+            elif (thumbs_up or thumbs_down) and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
+                self._thumb(thumbs_up, now, ev)   # Return or undo; the pointer waits
                 return ev
             else:
-                self._thumb_since = None
+                self._thumb_since = self._down_since = None
                 if not self._wand_pinch and pinch < 0.3:
                     self._wand_pinch = True
                 elif self._wand_pinch and pinch > 0.45:
@@ -341,13 +379,16 @@ class Hands:
                 self._palm_since = now + 2.0     # don't repeat right away
         else:
             self._palm_since = None
-        # ---- thumbs up held = Return
-        if thumbs_up:
-            self._thumb(now, ev)
+        # ---- thumbs up held = Return, thumbs down = undo
+        if (thumbs_up or thumbs_down) and self._pinch_t is None:
+            self._thumb(thumbs_up, now, ev)
         else:
-            self._thumb_since = None
-        # ---- two fingers up and move = scroll
-        if vee and pinch > 0.45:
+            self._thumb_since = self._down_since = None
+        # ---- two fingers up and move = scroll; flicked sideways = back / forward
+        aside = vee and pinch > 0.45 and self._flicked(wx, wy, now, ev)
+        if aside:
+            self._point_since = self._scroll_y = None
+        elif vee and pinch > 0.45:
             ty = (h[8].y + h[12].y) / 2 / (PAD_Y[1] - PAD_Y[0])     # both fingertips, unclipped
             self._scroll_y = ty if self._scroll_y is None else self._scroll_y * 0.5 + ty * 0.5
             if self._point_since is None:

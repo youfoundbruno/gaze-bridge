@@ -269,8 +269,10 @@ All of these use the same webcam and stay on your Mac.
   - **pinch a date, time, number, colour or small slider** for a helper made for the hand: a big calendar (pinch its title to jump years), a clock, a number pad, colour swatches or slider steps. Wide sliders, such as a video's, still take a plain click. Safari and apps open their own colour panel;
   - a quick **pinch** without the wand clicks the element your eyes selected;
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
+  - **two fingers ✌️ flicked sideways** go back (left) or forward (right), in browsers, Finder and other apps with a Back menu item;
   - an **open palm** held for a second pauses or resumes;
   - a **thumbs up** 👍 goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
+  - a **thumbs down** 👎 held for a moment undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
   - an **open hand swiped** quickly sideways switches desktop (Space).
 - **iPhone Mirroring** (needs Hand Control for touch; not available in the EU):
   - while it's in front, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe;

@@ -110,7 +110,7 @@ class AXClient:
             return {"error": "accessibility lookup failed"}
 
 
-ONCE = ("press", "use_element", "choose", "set_value", "next_field", "options", "find_file", "focus")
+ONCE = ("press", "use_element", "choose", "set_value", "next_field", "options", "find_file", "focus", "go", "undo")
 AX = AXClient()
 VOICE = None
 HANDS = None        # hands.Hands, for air writing and gestures
@@ -123,6 +123,7 @@ class State:
         self.args = args
         self.lock = threading.RLock()
         self.displays = macos.displays()
+        self.undo = (0.0, None)        # when Gaze Bridge last changed a control, and in which app
         self.bounds: dict = {}         # display id -> (x, y, w, h) the saved dots belong to
         self.calibrating = False
         self.cam_id = None             # the camera chosen in the menu
@@ -849,7 +850,14 @@ def helps(c) -> bool:
 
 
 def set_control(st: State, c, value) -> bool:
-    return bool(AX.call({"cmd": "set_value", "of": c["id"], "value": value}, 8.0).get("result"))
+    ok = bool(AX.call({"cmd": "set_value", "of": c["id"], "value": value}, 8.0).get("result"))
+    changed(st, c, ok)
+    return ok
+
+
+def changed(st: State, c, ok=True):
+    """Thumbs down now means this, until something else is done. A menu's command is for the app's own undo."""
+    st.undo = (time.time(), c.get("bundle_id")) if ok and c["kind"] != "menu" else (0.0, None)
 
 
 def show_options(st: State, c):
@@ -923,6 +931,7 @@ def choose_option(st: State, ch, i):
         return use_picker(st, ch, *ch["picker"].pick(i)) if i < len(cells) and cells[i]["act"] else None
     name = ch["options"][i]["name"]
     got = AX.call({"cmd": "choose", "of": ch["id"], "i": i, "name": name})
+    changed(st, ch["control"], bool(got.get("done")))
     if got.get("options"):                   # it leads to a further menu
         return open_choice(st, ch["control"], got)
     if got.get("done") and ch["control"]["kind"] == "list":      # several can be ticked: stay
@@ -941,6 +950,32 @@ def choose_option(st: State, ch, i):
         sound("Basso")
         hud(st, "changed")
     st.ui_queue.put(("field", None))
+
+
+def go(st: State, way):
+    """Two fingers flicked sideways: the front app's Back or Forward."""
+    if st.paused or st.stopped or st.choice is not None:
+        return
+    r = AX.call({"cmd": "go", "way": way}, 3.0)
+    if r.get("done"):
+        st.undo = (time.time(), macos.frontmost_app())
+    hud(st, way if r.get("done") else "no_" + way)
+
+
+def undo(st: State):
+    """Thumbs down: close an open list, or put back what Gaze Bridge changed last (pages have no
+    undo for a date or a switch). When something else happened since, the app's own undo."""
+    if VOICE is not None and not VOICE.ready_for_return():
+        return
+    if st.paused or st.stopped:
+        return
+    if st.choice is not None:
+        close_choice(st)
+        return hud(st, "cancelled")
+    (t, app), st.undo = st.undo, (0.0, None)
+    front = macos.frontmost_app()
+    ours = bool(app) and app == front and time.time() - t < 120 and macos.acted_age() > time.time() - t - 0.3
+    hud(st, "undone" if AX.call({"cmd": "undo", "ours": ours}, 8.0).get("done") else "no_undo")
 
 
 def press_return(st: State):
@@ -1029,12 +1064,17 @@ def do_gesture(st: State, ev):
         st.ui_queue.put(("press", None))
         st.ui_queue.put(("ripple", (*val, "#30d158")))
         st.ui_queue.put(("field", None))
+        st.undo = (0.0, None)
         if st.control and st.control[0] == val and st.control[1]["kind"] in ("choice", "menu") and st.choice is None \
                 and HANDS.wand.clicks == 1:
             threading.Thread(target=show_options, args=(st, st.control[1]), daemon=True).start()
         st.control = None
         return
+    if kind in ("undo", "go"):
+        threading.Thread(target=undo if kind == "undo" else go, args=(st,) if kind == "undo" else (st, val), daemon=True).start()
+        return
     if kind == "enter":
+        st.undo = (0.0, None)
         threading.Thread(target=press_return, args=(st,), daemon=True).start()
         return
     if kind == "space":       # Control-Right / Control-Left: next / previous desktop
@@ -1332,6 +1372,12 @@ class UI:
         "cal_failed": ("exclamationmark.triangle.fill", "#ff9f0a", "cal_failed", "cal_failed_sub", None, 4.0),
         "next_field": ("arrow.turn.down.right", "#30d158", "next_field", None, None, 1.8),
         "last_field": ("checkmark.rectangle", "#ff9f0a", "last_field", "last_field_sub", None, 3.5),
+        "back": ("chevron.left", "#0a84ff", "went_back", None, None, 1.4),
+        "forward": ("chevron.right", "#0a84ff", "went_forward", None, None, 1.4),
+        "no_back": ("chevron.left", "#ff9f0a", "no_back", None, None, 2.0),
+        "no_forward": ("chevron.right", "#ff9f0a", "no_forward", None, None, 2.0),
+        "undone": ("arrow.uturn.backward", "#30d158", "undone", None, None, 1.6),
+        "no_undo": ("arrow.uturn.backward", "#ff9f0a", "no_undo", "no_undo_sub", None, 3.0),
         "say_hour": ("clock", "#0a84ff", "say_hour", "say_hour_sub", None, 4.0),
         "not_set": ("exclamationmark.circle", "#ff9f0a", "not_set", "not_set_sub", None, 3.5),
         "find_file": ("magnifyingglass", "#0a84ff", "find_file", "find_file_sub", None, 4.0),
