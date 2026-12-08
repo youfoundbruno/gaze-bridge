@@ -223,6 +223,14 @@ class State:
     def wand_on(self) -> bool:
         return HANDS is not None and HANDS.wand.on
 
+    def wand_clicked_in(self, frame, within=120.0) -> bool:
+        """Was the wand's last click inside this frame (the field it put you in)?"""
+        lc = HANDS.wand.last_click if HANDS is not None else None
+        if not lc or not frame or time.time() - lc[0] > within:
+            return False
+        (x, y), (fx, fy, fw, fh) = lc[1], frame[:4]
+        return fx - 6 <= x <= fx + fw + 6 and fy - 6 <= y <= fy + fh + 6
+
     def facing(self):
         """The display your face points at, also with Eye Control off. None when the camera
         hasn't just seen you."""

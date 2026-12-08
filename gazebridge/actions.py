@@ -179,9 +179,10 @@ class VoiceController:
                 level = "window"
             self.st.ui_queue.put(("lock", True))      # freeze the selection while you speak
             whole = self.st.facing() if mode == "command" and not (self.st.eyes_on or self.st.wand_on()) else None
-            # in a text field, what you say is written there; not while you point or a list is up
-            into = mode == "mouse" or (mode == "command" and self.st.choice is None and not self.st.wand_on())
-            self.snapshot = {"into": into, "facing": whole, "x": gx, "y": gy, "level": level, "selection": sel,
+            # in a text field, what you say is written there; not while a list is up. While you
+            # point with the wand, only in the field the wand clicked you into (else it's a command)
+            into = mode == "mouse" or (mode == "command" and self.st.choice is None)
+            self.snapshot = {"into": into, "wand": self.st.wand_on(), "facing": whole, "x": gx, "y": gy, "level": level, "selection": sel,
                              "radius": self.st.conf.radius, "pointer": self.st.pointer_mode(), "display": face, "front": macos.frontmost_app(),
                              "ready": threading.Event(), "known": threading.Event()}
             threading.Thread(target=self._capture, args=(self.snapshot, mode), daemon=True).start()
@@ -337,6 +338,11 @@ class VoiceController:
                     c = dict(kind="text", frame=f, practice=True) if f else {}
                 if not snap["into"] and c.get("kind") != "secret":  # you point at something: that's meant
                     c = {}
+                elif snap.get("wand") and c.get("kind") == "text" and not self.st.wand_clicked_in(c.get("frame")):
+                    c = {}                                          # pointing elsewhere: a command
+                if snap.get("wand"):
+                    self.log("voice key with the wand:", "into the clicked field" if c.get("kind") == "text"
+                             else "no text field there" if not c else c.get("kind", "?"))
                 snap["field"] = c
                 snap["known"].set()
                 self._started.wait(10)
