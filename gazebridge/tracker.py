@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlparse
 import cv2
 import numpy as np
 
-from . import ai, devices, macos, permissions, pickers
+from . import ai, devices, macos, permissions, pickers, speech
 from .conditions import Conditions, judge, measure
 from .confidence import Confidence
 from .hands import PhoneGlance
@@ -126,6 +126,7 @@ class State:
         self.displays = macos.displays()
         self.asking = False            # the call sign is up and being recorded
         self.lips = Lips()
+        self.speech = speech.Speech(log, args.whisper_model)
         self.keys_on = lambda: False   # the keys you hold or tap work
         self.lip_check = False         # with the call sign, only sound from when your lips move counts
         self.undo = (0.0, None)        # when Gaze Bridge last changed a control, and in which app
@@ -1424,6 +1425,12 @@ class UI:
         "nothing": ("mic.slash.fill", "#8e8e93", "nothing", "nothing_sub", None, 1.6),
         "cancelled": ("xmark.circle.fill", "#8e8e93", "cancelled", None, None, 1.2),
         "error": ("exclamationmark.triangle.fill", "#ff9f0a", "error", "error_sub", None, 2.6),
+        "stt_getting": ("arrow.down.circle", "#0a84ff", "stt_getting", "stt_getting_sub", None, 5.0),
+        "stt_ready": ("waveform", "#30d158", "stt_ready", None, None, 3.0),
+        "stt_failed": ("waveform.slash", "#ff9f0a", "stt_failed", "stt_failed_sub", None, 5.0),
+        "stt_key": ("key.slash", "#ff9f0a", "stt_key", "stt_key_sub", None, 5.0),
+        "stt_net": ("wifi.slash", "#ff9f0a", "stt_net", "stt_net_sub", None, 5.0),
+        "stt_service": ("exclamationmark.icloud", "#ff9f0a", "stt_service", "stt_net_sub", None, 5.0),
         "model_loading": ("waveform", "#ff9f0a", "model_loading", "model_loading_sub", None, 4.0),
         "mic_error": ("mic.slash.fill", "#ff9f0a", "mic_error", None, None, 2.6),
         "imprecise_el": ("scope", "#ff9f0a", "imprecise_el", "imprecise_sub", None, 2.8),
@@ -1558,6 +1565,7 @@ class UI:
         self.onboarding = None
         self._offer, self._offer_next, self._offered = None, 0.0, []
         self._missed, self._top_since = 0, None
+        self._asking_key = False
         self._cal_when_ready = False
         self._new_displays = None     # (since, displays): a change that hasn't settled yet
         self._icon_t = 0.0
@@ -1608,11 +1616,66 @@ class UI:
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch, air_write=st.air_write,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
                    login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
-                   off=st.stopped, eyes=st.eyes_on, cam_id=st.cam_id, mic=st.mic, ai=st.ai.id if st.ai else self._cfg.get("ai"))
+                   off=st.stopped, eyes=st.eyes_on, cam_id=st.cam_id, mic=st.mic,
+                   stt=st.speech.chosen.id, langs=st.speech.langs, stt_keys=st.speech.keys, ai=st.ai.id if st.ai else self._cfg.get("ai"))
         try:
             self.SETTINGS.write_text(json.dumps(cfg, indent=1))
         except Exception:
             pass
+
+    # ------------------------------------------------------------- speech to text
+    def choose_speech(self, i):
+        s, e = self.st.speech, speech.BY_ID.get(i)
+        if e is None or e is s.chosen:
+            return
+        if e.online and i not in s.keys:
+            threading.Thread(target=self._speech_key, args=(i, True), daemon=True).start()
+        else:
+            self._load_speech(e)
+
+    def _load_speech(self, e, say=True):
+        """Switch to an engine (or get new languages for this one) without holding anything up."""
+        s = self.st.speech
+        if say and e.size and not s.downloaded(e):
+            s.next = e
+            self.show_hud({"kind": "stt_getting"})
+
+        def go():
+            try:
+                done = s.choose(e)
+            except Exception as err:
+                log("speech to text failed to load:", repr(err))
+                return hud(self.st, "stt_failed")
+            if done and say:
+                hud(self.st, "stt_ready")
+            log("speech to text:", s.engine.name, s.langs)
+            self.st.ui_queue.put(("save", None))
+        threading.Thread(target=go, daemon=True).start()
+
+    def _speech_key(self, i, use):
+        """Ask for a service's API key. It goes straight from the window into the Keychain."""
+        s, e, T = self.st.speech, speech.BY_ID.get(i), self.N.T
+        if e is None or not e.online or self._asking_key:
+            return
+        self._asking_key = True
+        try:
+            texts = dict(title=T("key_title").replace("{stt}", e.name), text=T("key_text").replace("{stt}", e.name), hint=T("key_hint"),
+                         get=T("key_get"), url=e.keys, save=T("key_save"), cancel=T("key_cancel"), remove=T("key_remove"),
+                         has="1" if i in s.keys else "0", icon=(self.N.APP_PATH or "") + "/Contents/Resources/AppIcon.icns")
+            a = speech.ask_helper("ask-key", i, data=json.dumps(texts).encode(), timeout=900)
+        finally:
+            self._asking_key = False
+        if a.get("saved"):
+            s.keys = [k for k in s.keys if k != i] + [i]
+            if use:
+                self.st.ui_queue.put(("menu", "stt:" + i))
+        elif a.get("removed"):
+            s.keys = [k for k in s.keys if k != i]
+            if s.chosen is e:
+                self.st.ui_queue.put(("menu", "stt:" + ("mac" if speech.locales() else "turbo")))
+        elif a.get("error") or "saved" in a:
+            return hud(self.st, "error")
+        self.st.ui_queue.put(("save", None))
 
     def _set_bold(self, on):
         """Bolder: pick single elements at lower confidence (more selections, more mistakes)."""
@@ -1698,6 +1761,17 @@ class UI:
             if VOICE is not None:
                 VOICE.rec.mic = st.mic or st.args.mic
             self.show_hud({"kind": "done", "text": (devices.pick_microphone(st.mic) or {}).get("name", "")})
+        elif name.startswith("stt:"):
+            self.choose_speech(name[4:])
+        elif name.startswith("key:"):
+            threading.Thread(target=self._speech_key, args=(name[4:], False), daemon=True).start()
+        elif name.startswith("lang:"):
+            s, x = st.speech, name[5:]
+            if x in s.langs:
+                s.langs = [k for k in s.langs if k != x] or s.langs
+            else:                                    # two at most: the second one makes room
+                s.langs = [s.langs[0], x]
+            self._load_speech(s.engine, False)
         elif name.startswith("mcp:"):
             from .hands import copy_to_clipboard
             copy_to_clipboard(ai.mcp_setup(name[4:]))
@@ -1830,6 +1904,7 @@ class UI:
                       devices.pick_camera(st.cam_id, cams))
         m.set_devices(m.mic_menu, "chooseMic:", [(d["name"], d["name"]) for d in mics], st.mic,
                       devices.pick_microphone(st.mic or st.args.mic, mics))
+        m.set_speech(st.speech)
         m.i_stop.setTitle_(T("m_turn_on") if st.stopped else T("m_turn_off"))
         m.i_stop.setImage_(self.N.symbol("video.fill" if st.stopped else "video.slash", 13, self.N.NSFontWeightRegular))
         m.i_desk.setState_(on(self.desk.shown))
@@ -2007,7 +2082,9 @@ class UI:
 
     # ------------------------------------------------------------- HUD
     def _t(self, key):
-        return self.N.T(key).replace("{ai}", self.st.ai.name if self.st.ai else "AI")
+        e = self.st.speech.chosen
+        return self.N.T(key).replace("{ai}", self.st.ai.name if self.st.ai else "AI") \
+            .replace("{stt}", e.name).replace("{size}", e.size).replace("{now}", self.st.speech.engine.name)
 
     def _near(self):
         """(display, frame) of the control you're talking to, so the pill shows beside it."""
@@ -2043,6 +2120,8 @@ class UI:
             subtitle = "“" + (text if len(text) < 60 else text[:57] + "…") + "”"
         elif text and kind in ("done", "phone", "next_field"):
             subtitle = text
+        if ev.get("note"):                   # an online service failed, so macOS did it
+            subtitle, secs = self._t(ev["note"]), 5.0
         if ev.get("no_shot"):                # it went without a picture: say why
             icon, tint, subtitle, secs = "photo.badge.exclamationmark", "#ff9f0a", self._t(ev["no_shot"]), 6.0
         self.pill.show(d, icon, tint, title, subtitle, acc, secs, near=self._near())
@@ -2155,6 +2234,10 @@ class UI:
                                          args=(st, ch) if i is None else (st, ch, i), daemon=True).start()
                 elif kind == "menu":
                     self._do_cmd(arg)
+                elif kind == "speech":
+                    self._load_speech(arg)
+                elif kind == "save":
+                    self._save_settings()
                 elif kind == "offer_yes":
                     if self._offer:
                         self.start_calibration("quick")
@@ -2683,8 +2766,8 @@ def main():
                     choices=["right_option", "right_command", "right_shift", "right_control", "fn", "none"],
                     help="hold to say a quick command (click, scroll, focus…) about what you're looking at")
     ap.add_argument("--mic", help="part of the microphone's name (default: the one chosen in the menu, else the Mac's own)")
-    ap.add_argument("--whisper-model", default="mlx-community/whisper-large-v3-turbo",
-                    help="MLX Whisper model (smaller/faster: mlx-community/whisper-small-mlx)")
+    ap.add_argument("--whisper-model", help="always use this MLX Whisper model from Hugging Face "
+                    "(normally chosen in the menu, under Speech to Text)")
     ap.add_argument("--target-app",
                     help="bundle id of the app that receives your messages, instead of the one picked in the menu "
                          "(com.apple.Terminal: the AI tool running in Terminal)")
@@ -2733,6 +2816,8 @@ def main():
     except Exception:
         saved = {}
     st.mic, st.cam_id = saved.get("mic"), saved.get("cam_id")
+    from AppKit import NSLocale
+    st.speech.setup(saved.get("stt"), saved.get("langs"), saved.get("stt_keys"), [str(x) for x in NSLocale.preferredLanguages()])
     keys = voice_keys(st, args, voice)
     st.keys_on = lambda: keys is not None and keys.tap is not None
 
@@ -2747,6 +2832,8 @@ def main():
             VOICE.rec.mic = st.mic or args.mic
             log("microphone:", (devices.pick_microphone(VOICE.rec.mic) or {}).get("name"))
             threading.Thread(target=VOICE.warm_up, daemon=True).start()
+            if st.speech.next:                       # finish the download that was cut short
+                st.ui_queue.put(("speech", st.speech.next))
         if keys is None:
             return True
         if keys.tap is None and permissions.allowed("input"):

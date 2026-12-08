@@ -114,7 +114,16 @@ S = {
         cancelled="Cancelled", done="Done", not_understood="Didn't catch that",
         imprecise_el="Not precise enough for an element", imprecise_win="Not precise enough for a window",
         imprecise_sub="Look a bit closer, or sit where you calibrated",
-        model_loading="Speech isn't ready yet", model_loading_sub="The first start downloads it (1.6 GB). Try again soon",
+        model_loading="Speech isn't ready yet", model_loading_sub="It's still being downloaded. Try again soon",
+        stt_getting="Getting {stt} ({size})", stt_getting_sub="{now} is used until it's here", stt_ready="Speech to text: {stt}",
+        stt_failed="That speech engine isn't ready", stt_failed_sub="It needs the internet once. {now} is still used",
+        stt_key="{stt} didn't accept the key", stt_key_sub="Menu → Speech to Text → API Keys", stt_net="No answer from {stt}", stt_net_sub="Nothing sent. Choose an offline one in the menu",
+        stt_service="{stt} couldn't do it", stt_used_mac_key="{stt} didn't accept the key, so macOS did it",
+        stt_used_mac_net="No answer from {stt}, so macOS did it", stt_used_mac_service="{stt} couldn't do it, so macOS did",
+        m_stt="Speech to Text", m_offline="Offline · Stays on Your Mac", m_online="Internet · Your Voice Is Sent to Them",
+        m_langs="Languages I Speak", m_langs_two="Choose one or two", m_keys="API Keys", m_needs_key="needs a key", m_getting="downloading…", m_here="downloaded",
+        key_title="{stt} API key", key_text="What you say will be sent to {stt} to be written down, and they may charge you for it. The key is kept in your Keychain.",
+        key_hint="Paste your key here", key_get="Get a key…", key_save="Save", key_cancel="Cancel", key_remove="Remove Key",
         mic_error="Microphone unavailable", error="Something went wrong", error_sub="Details are in the log",
         closer="Come a little closer", closer_sub="Precision is best at your calibrated distance",
         back="Sit back a little", back_sub="You're closer than when you calibrated",
@@ -246,7 +255,16 @@ S = {
         cancelled="Cancelado", done="Feito", not_understood="Não percebi",
         imprecise_el="Sem precisão para um elemento", imprecise_win="Sem precisão para uma janela",
         imprecise_sub="Olhe mais de perto ou sente-se onde calibrou",
-        model_loading="A voz ainda não está pronta", model_loading_sub="O primeiro arranque descarrega-a (1,6 GB). Tente daqui a pouco",
+        model_loading="A voz ainda não está pronta", model_loading_sub="Ainda está a ser descarregada. Tente daqui a pouco",
+        stt_getting="A obter {stt} ({size})", stt_getting_sub="Até lá, é usado: {now}", stt_ready="Voz para texto: {stt}",
+        stt_failed="Esse motor de voz não está pronto", stt_failed_sub="Precisa da internet uma vez. Continua: {now}",
+        stt_key="{stt} não aceitou a chave", stt_key_sub="Menu → Voz para texto → Chaves de API", stt_net="Sem resposta de {stt}", stt_net_sub="Nada enviado. Escolha um offline no menu",
+        stt_service="{stt} não conseguiu", stt_used_mac_key="{stt} não aceitou a chave; foi usado o macOS",
+        stt_used_mac_net="Sem resposta de {stt}; foi usado o macOS", stt_used_mac_service="{stt} não conseguiu; foi usado o macOS",
+        m_stt="Voz para texto", m_offline="Offline · Fica no seu Mac", m_online="Internet · A sua voz é enviada",
+        m_langs="Línguas que falo", m_langs_two="Escolha uma ou duas", m_keys="Chaves de API", m_needs_key="precisa de chave", m_getting="a descarregar…", m_here="descarregado",
+        key_title="Chave de API de {stt}", key_text="O que disser será enviado para {stt} para ser escrito, e pode ter custos. A chave fica no Porta-chaves.",
+        key_hint="Cole aqui a sua chave", key_get="Obter uma chave…", key_save="Guardar", key_cancel="Cancelar", key_remove="Remover chave",
         mic_error="Microfone indisponível", error="Algo correu mal", error_sub="Os detalhes estão no registo",
         closer="Aproxime-se um pouco", closer_sub="A precisão é melhor à distância da calibração",
         back="Afaste-se um pouco", back_sub="Está mais perto do que na calibração",
@@ -1535,6 +1553,9 @@ class MenuController(NSObject):
     def chooseAI_(self, s): self.app.cmd("ai:" + str(s.representedObject()))
     def chooseCam_(self, s): self.app.cmd("cam:" + str(s.representedObject()))
     def chooseMic_(self, s): self.app.cmd("mic:" + str(s.representedObject()))
+    def chooseSpeech_(self, s): self.app.cmd("stt:" + str(s.representedObject()))
+    def chooseLang_(self, s): self.app.cmd("lang:" + str(s.representedObject()))
+    def editKey_(self, s): self.app.cmd("key:" + str(s.representedObject()))
     def copyMcp_(self, s): self.app.cmd("mcp:" + str(s.representedObject()))
     def toggleGlow_(self, s): self.app.cmd("glow")
     def toggleHints_(self, s): self.app.cmd("hints")
@@ -1685,6 +1706,8 @@ class MenuBar:
         self.cam_menu = submenu(self.i_cam_pick)
         self.i_mic_pick = add(T("m_mic_pick"), icon="mic")
         self.mic_menu = submenu(self.i_mic_pick)
+        self.i_stt = add(T("m_stt"), icon="waveform")
+        self.stt_menu = submenu(self.i_stt)
         self.i_hints = add(T("m_hints"), "toggleHints:", icon="lightbulb")
 
         # ---- not proven yet
@@ -1753,6 +1776,59 @@ class MenuBar:
             it.setRepresentedObject_(i)
             it.setState_(1 if i == chosen else 0)
             menu.addItem_(it)
+
+    def set_speech(self, s):
+        """Speech to Text: what works offline, what needs the internet, your languages, your keys."""
+        from . import speech
+        known = speech.locales()
+        self.i_stt.setTitle_(f"{T('m_stt')}: {s.chosen.name}")
+
+        def add(menu, title, action=None, arg=None, on=False, icon=None, sub=""):
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+            it.setEnabled_(action is not None)
+            if action:
+                it.setTarget_(self.ctrl)
+                it.setRepresentedObject_(arg)
+            it.setState_(1 if on else 0)
+            if icon:
+                it.setImage_(symbol(icon, 13, NSFontWeightRegular))
+            if sub and it.respondsToSelector_("setSubtitle:"):
+                it.setSubtitle_(sub)
+            menu.addItem_(it)
+            return it
+
+        def inside(it):
+            m = NSMenu.alloc().initWithTitle_(it.title())
+            m.setAutoenablesItems_(False)
+            it.setSubmenu_(m)
+            it.setEnabled_(True)
+            return m
+
+        name = lambda x: str(NSLocale.currentLocale().localizedStringForLocaleIdentifier_(x) or x)
+        m = self.stt_menu
+        m.removeAllItems()
+        for online in (False, True):
+            m.addItem_(NSMenuItem.sectionHeaderWithTitle_(T("m_online" if online else "m_offline")))
+            for e in speech.ENGINES:
+                if e.online != online or (e.id == "mac" and not known):
+                    continue
+                note = ", ".join(name(x) for x in s.langs) if e.id == "mac" else "" if e.id in s.keys else T("m_needs_key") if online \
+                    else f"{e.size} · {T('m_getting')}" if s.next is e and not s.downloaded(e) else f"{e.size} · {T('m_here')}" if s.downloaded(e) else e.size
+                add(m, e.name, "chooseSpeech:", e.id, e is s.chosen, "cloud" if online else "apple.logo" if e.id == "mac" else "laptopcomputer", note)
+        m.addItem_(NSMenuItem.separatorItem())
+        if known:
+            langs = inside(add(m, T("m_langs"), icon="globe"))
+            langs.addItem_(NSMenuItem.sectionHeaderWithTitle_(T("m_langs_two")))
+            mine = list(dict.fromkeys([*s.langs, *speech.usual_languages([str(x) for x in NSLocale.preferredLanguages()], known)]))
+            for x in mine:
+                add(langs, name(x), "chooseLang:", x, x in s.langs)
+            langs.addItem_(NSMenuItem.separatorItem())
+            for x in sorted((k for k in known if k not in mine), key=name):
+                add(langs, name(x), "chooseLang:", x)
+        keys = inside(add(m, T("m_keys"), icon="key"))
+        for e in speech.ENGINES:
+            if e.online:
+                add(keys, e.name + "…", "editKey:", e.id, e.id in s.keys)
 
     def set_ais(self, ais, chosen):
         """The "Talk To" submenu: what's installed, with the chosen one ticked."""

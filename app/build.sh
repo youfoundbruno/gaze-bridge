@@ -24,9 +24,10 @@ IDENTITY=${GAZE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk 
 
 echo "• Layout"
 rm -rf "$APP"
-mkdir -p "$C/MacOS" "$C/Resources/app"
+mkdir -p "$C/MacOS" "$C/Helpers" "$C/Resources/app"
 clang -O2 -Wall -mmacosx-version-min=14.0 -fobjc-arc -framework AppKit -framework QuartzCore \
   -o "$C/MacOS/Gaze Bridge" app/launcher.c app/installer.m
+swiftc -O -parse-as-library -target arm64-apple-macos14.0 app/speech.swift -o "$C/Helpers/gaze-speech"   # needs Xcode 26
 .venv/bin/python app/make_icon.py "$C/Resources/AppIcon.icns" >/dev/null
 cat > "$C/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -45,7 +46,8 @@ cat > "$C/Info.plist" <<PLIST
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCameraUsageDescription</key><string>Gaze Bridge uses the camera to follow your eyes, head and hands. Video never leaves your Mac.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Gaze Bridge listens while you hold a key, so you can talk to your AI or give commands. Speech is transcribed on your Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Gaze Bridge listens while you hold a key, so you can talk to your AI or give commands. Speech is transcribed on your Mac, unless you choose an online service.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Gaze Bridge turns what you say into text.</string>
   <key>NSAppleEventsUsageDescription</key><string>Gaze Bridge controls apps when you ask it to by voice.</string>
 </dict></plist>
 PLIST
@@ -114,6 +116,7 @@ if [[ -n $GAZE_RELEASE ]]; then
   ENT="$ROOT/app/entitlements.plist"
   SIGN=(codesign --force --timestamp --options runtime --sign "$IDENTITY")
   xargs -0 -n 20 -P 6 "${SIGN[@]}" < "$MACHO"
+  "${SIGN[@]}" --identifier app.gazebridge.mac.speech "$C/Helpers/gaze-speech"
   "${SIGN[@]}" --entitlements "$ENT" "$PY/Resources/Python.app"
   "${SIGN[@]}" --entitlements "$ENT" "$APP"
 else
@@ -121,6 +124,7 @@ else
   xargs -0 -n 40 -P 8 codesign --force --sign - < "$MACHO" 2>/dev/null \
     || xargs -0 -n 1 codesign --force --sign - < "$MACHO" 2>&1 | grep -v "replacing existing" || true
   xargs -0 codesign --verify < "$MACHO" || { echo "Some libraries could not be signed"; exit 1; }
+  codesign --force --sign "$IDENTITY" --identifier app.gazebridge.mac.speech "$C/Helpers/gaze-speech"
   codesign --force --sign "$IDENTITY" "$PY/Resources/Python.app"
   codesign --force --sign "$IDENTITY" "$APP"
 fi

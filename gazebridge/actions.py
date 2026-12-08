@@ -21,7 +21,8 @@ from pathlib import Path
 from . import ai, macos, permissions, pickers, spoken
 from .lips import only_yours
 from .spoken import NEGATED, normalize
-from .voice import RATE, Recorder, Transcriber, silent, sound
+from .speech import Failed
+from .voice import RATE, Recorder, silent, sound
 
 CANCEL_WORDS = {"cancel", "cancela", "cancelar", "esquece", "nevermind", "never mind", "deixa"}
 
@@ -64,6 +65,8 @@ QUICK = [
     ("recalibrate", r"(?:recalibrate|recalibra|recalibrar)"),
 ]
 YES = {"yes", "sim", "ok", "okay", "do it", "faz", "confirm", "confirma"}
+SAID = ["click", "double click", "scroll down", "scroll up", "focus", "pin", "send", "type", "yes", "cancel",
+        "clica", "clique duplo", "desce", "sobe", "foca", "marca", "envia", "escreve", "sim", "cancela", "recentrar"]
 CONFIRM_S = 12
 
 
@@ -73,6 +76,11 @@ def quick_command(t: str) -> str | None:
     return next((name for name, rx in QUICK if re.fullmatch(rx + _TAIL, t)), None)
 
 
+def is_command(text: str) -> bool:
+    t = normalize(text)
+    return t in YES or t in CANCEL_WORDS or quick_command(t) is not None
+
+
 class VoiceController:
     def __init__(self, st, ax, args, log, take_crop, make_pin, choose_option=None, close_choice=None, use_picker=None):
         self.st, self.ax, self.args, self.log = st, ax, args, log
@@ -80,7 +88,8 @@ class VoiceController:
         self.choose_option, self.close_choice, self.use_picker = choose_option, close_choice, use_picker
         self.control = None                 # the list, switch or slider the wand is holding
         self.rec = Recorder(args.mic)
-        self.stt = Transcriber(args.whisper_model)
+        self.stt = st.speech
+        self._note = None                   # an online service failed, so macOS did it
         self.busy = threading.Lock()        # from key down until the message is sent
         self._state = threading.Lock()
         self._recording = False             # whoever clears it (end or cancel) owns the recording
@@ -93,11 +102,16 @@ class VoiceController:
         self._pending = None                # (until, what to do): waiting for the user's OK
         self.shots = Path(args.home) / "shots"
         self._loading = False
-        self.model_ready = False
+
+    @property
+    def model_ready(self):
+        return self.stt.ready
 
     # ------------------------------------------------------------- UI helpers
     def hud(self, kind, **kw):
         """Show a HUD pill (see UI.show_hud in tracker.py for the kinds)."""
+        if kind in ("sent", "pasted", "typed", "done") and self._note:
+            kw["note"], self._note = self._note, None
         self.st.ui_queue.put(("hud", dict(kind=kind, **kw)))
 
     def warm_up(self):
@@ -106,14 +120,12 @@ class VoiceController:
                 return
             self._loading = True
         t = time.time()
-        self.log(f"loading speech model {self.args.whisper_model} "
-                 "(first run downloads it from Hugging Face; large-v3-turbo is ~1.6 GB)…")
+        self.log(f"speech to text: {self.stt.engine.name} ({', '.join(self.stt.langs)})")
         try:
             self.stt.warm_up()
-            self.model_ready = True
-            self.log(f"speech model ready ({time.time() - t:.0f}s)")
+            self.log(f"speech ready ({time.time() - t:.0f}s)")
         except Exception as e:
-            self.log("speech model failed to load:", repr(e))
+            self.log("speech isn't ready:", repr(e))
         finally:
             self._loading = False
 
@@ -229,7 +241,9 @@ class VoiceController:
                 else:
                     self.log("lips: not seen well enough, all sound kept")
             self.hud("transcribing")
-            text, lang = ("", None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio, self._likely(mode))
+            self._note = None
+            text, lang, wrong = ("", None, None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio, self._likely(mode), is_command if mode == "command" else None)
+            self._note = "stt_used_mac_" + wrong if wrong else None
             self.log(f"heard ({lang}): {len(text.split())} words")      # never the words themselves
             if not text or normalize(text) in CANCEL_WORDS:
                 self.hud("nothing")
@@ -244,6 +258,9 @@ class VoiceController:
                 self._choose(text)
             else:
                 self._run_command(text)
+        except Failed as e:
+            sound("Basso")
+            self.hud("stt_" + e.kind)
         except Exception as e:
             self.log("voice error:", repr(e))
             self.hud("error")
@@ -421,10 +438,12 @@ class VoiceController:
         self.st.undo = (0.0, None)           # the app's own undo takes the words out
         self.hud("typed", text=text)
 
-    def _likely(self, mode):
+    def _likely(self, mode) -> list:
         """The names on the list, so that short answers are heard right."""
         ch = self.st.choice if mode in ("choose", "command") else None
-        return ", ".join(o["name"] for o in ch["options"][:40])[:400] if ch and not ch.get("picker") else None
+        if ch and not ch.get("picker"):
+            return [o["name"] for o in ch["options"][:40]]
+        return SAID if mode == "command" else []
 
     def _choose(self, text):
         """Set the held control, or pick from the list that's up. A menu does things, so there

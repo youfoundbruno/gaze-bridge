@@ -1,5 +1,5 @@
-"""Microphone recording, local speech-to-text (Whisper on Apple Silicon via MLX) and
-the global push-to-talk hotkeys."""
+"""Microphone recording, Whisper (on Apple Silicon via MLX) and the global push-to-talk
+hotkeys. Which engine turns speech into text is decided in speech.py."""
 from __future__ import annotations
 
 import subprocess
@@ -100,13 +100,13 @@ class Recorder:
 
 
 class Transcriber:
-    """Whisper via MLX. The model is downloaded from Hugging Face on first use
-    (large-v3-turbo is ~1.6 GB; set --whisper-model to a smaller one if you prefer)."""
+    """Whisper via MLX. The model comes from Hugging Face."""
+
+    lock = threading.Lock()               # MLX Whisper holds one model for everybody
 
     def __init__(self, model: str, languages=("pt", "en")):
         self.model = model
         self.languages = languages
-        self.lock = threading.Lock()
 
     def warm_up(self):
         self.transcribe(np.zeros(RATE // 2, np.float32))
@@ -129,7 +129,7 @@ class Transcriber:
 
     def _detect(self, audio):
         """Whisper's language detection, nudged towards the preferred languages: any
-        language works, but Portuguese/English win close calls (short clips are often
+        language works, but the ones you speak win close calls (short clips are often
         misdetected as Spanish or Galician)."""
         try:
             from mlx_whisper.audio import N_FRAMES, log_mel_spectrogram, pad_or_trim

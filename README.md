@@ -5,7 +5,7 @@
 Look at something and talk about it: Gaze Bridge works out what "this" means and tells
 the AI you choose, or does it for you ("click this", "scroll down", "pin this note"). Point a finger
 and your hand becomes a wand that drives the pointer across every screen. Everything
-runs on your Mac: no video or audio leaves it.
+runs on your Mac: no video or audio leaves it, unless you choose an online service for speech to text.
 
 | Eyes + voice | Hands: the wand |
 |---|---|
@@ -323,7 +323,7 @@ something without naming it.
 any other language. Let go when you're done. The tracker then:
 1. captures a close-up of where you were looking, plus the whole screen, both marked
    with a red ring;
-2. transcribes what you said on your Mac with Whisper (MLX on Apple Silicon);
+2. turns what you said into text, offline on your Mac unless you choose otherwise (see Speech to text);
 3. focuses your AI's message box, pastes both images and the message, and sends it.
    If the app isn't there, nothing is pasted anywhere: your message is put on the clipboard.
 
@@ -347,8 +347,15 @@ The message includes the app, window, element, URL and nearby text.
   the screen you're looking at. It never takes keyboard focus.
 - **Permissions:** the app you start the tracker from also needs **Microphone** and
   **Input Monitoring** (for the hotkeys).
-- **Speech model:** the first start downloads Whisper large-v3-turbo (about 1.6 GB, from
-  Hugging Face). For a smaller one, use `--whisper-model mlx-community/whisper-small-mlx`.
+- **Speech to text** (menu bar → **Speech to Text**):
+
+  | | | |
+  |---|---|---|
+  | **Offline** | macOS (default) | macOS 26 or later. Pick one or two languages: both listen, and the one that is surer wins, so each request can be in either. macOS downloads a language once. |
+  | **Offline** | Whisper Small, Turbo, Large | Any language. 0.5, 1.6 or 3.1 GB, downloaded once from Hugging Face. Turbo is the default before macOS 26. |
+  | **Internet** | OpenAI, Mistral, Groq, ElevenLabs, Deepgram | With your own API key, kept in your Keychain. Your recording is sent to that service, which may charge you. If it can't be reached, macOS does it and the pill says so. |
+
+  `--whisper-model` uses any other MLX Whisper model.
 - **Microphone:** choose it in the menu bar (**Microphone**). Automatic uses the one from System
   Settings, and skips virtual microphones, and Bluetooth ones while there is another.
 - Useful options: `--no-auto-send` (paste so you can review, then say "envia"),
@@ -402,7 +409,7 @@ From a terminal, the same commands are `./gazectl status|target|pin|recenter|cal
 
 ## Privacy
 
-Video and audio stay on your Mac. What you say goes to the AI you chose in two cases: when
+Video stays on your Mac, and so does audio unless you choose an online service under Speech to Text. What you say goes to the AI you chose in two cases: when
 you talk to it (your words, what you were looking at and screenshots), and when you give a
 command in your own words (your words plus the window's title and the names of its buttons and
 fields; screenshots too if it turns out to be a question, or if your AI has no command-line tool). For commands the AI runs locked down (read-only, no web access), can only pick
@@ -425,6 +432,7 @@ The camera turns off while the screen is locked or asleep.
 | `gazebridge/ui_native.py` | menu bar, pills, panels, onboarding (AppKit via PyObjC) |
 | `gazebridge/glow.py` | the gaze glow and highlights (Core Animation) |
 | `gazebridge/voice.py`, `actions.py` | push-to-talk, Whisper, commands |
+| `gazebridge/speech.py`, `app/speech.swift` | speech to text: macOS, Whisper and online services; API keys in the Keychain |
 | `gazebridge/lips.py` | keeps only the sound from when your lips move (call sign) |
 | `gazebridge/iphone.py` | iPhone Mirroring control |
 | `gazebridge/mcp_server.py` | MCP server for AI tools |

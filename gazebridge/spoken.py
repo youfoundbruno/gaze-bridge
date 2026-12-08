@@ -51,7 +51,7 @@ def option(text: str, names: list[str], exact=False) -> int | None:
     """Index of the option that was meant, or None. A name comes before a number, so "ten"
     picks "10" from a list of sizes; "number ten" is always the tenth. exact: the options
     do something (a menu), so nothing is picked on a guess."""
-    t = normalize(text)
+    t = re.sub(r"\b(\d+)(?:st|nd|rd|th|o|a)\b", r"\1", normalize(text))      # "the 2nd one", "o 2º"
     numbered = bool(_NUMBER.match(_ASK.sub("", t)))
     t = _digits(_ASK.sub("", t) or t)
     plain = [_digits(normalize(n)) for n in names]

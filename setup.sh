@@ -21,4 +21,9 @@ if [[ ! -f models/hand_landmarker.task ]]; then
     https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
   mv models/hand.part models/hand_landmarker.task
 fi
+if [[ ! -x build/gaze-speech || app/speech.swift -nt build/gaze-speech ]]; then
+  mkdir -p build        # macOS's own speech to text (needs the macOS 26 SDK; without it, Whisper is used)
+  swiftc -O -parse-as-library -target arm64-apple-macos14.0 app/speech.swift -o build/gaze-speech 2>/dev/null \
+    || echo "No macOS speech to text: that needs Xcode 26 or its command line tools."
+fi
 echo "Ready. Start the tracker with:  .venv/bin/python -m gazebridge.tracker"
