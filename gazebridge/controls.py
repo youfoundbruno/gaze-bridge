@@ -134,6 +134,24 @@ def hidden_field_at(x, y, log=None) -> dict:
                 bundle_id=bundle, pid=pid, type=None, one_line=True)
 
 
+def _keyboard_in(pid, wake=True):
+    """What has the keyboard in this app. Chrome says nothing about its pages until something
+    in one is described, not just found."""
+    app = macos.AXUIElementCreateApplication(pid)
+    el = _attr(app, "AXFocusedUIElement")
+    if el is None and wake:
+        win = _attr(app, "AXFocusedWindow")
+        f = _frame(win) if win is not None else None
+        if f:
+            at(f[0] + f[2] / 2, f[1] + f[3] / 2)
+            for _ in range(5):
+                time.sleep(0.08)
+                el = _attr(app, "AXFocusedUIElement")
+                if el is not None:
+                    break
+    return el
+
+
 def focused(own_pid=None, pid=None) -> dict:
     """The text field that has the keyboard, like at(); {kind: "secret"} for a password, {} when
     you're not in one (or it can only be read), {own: True} in our own window."""
@@ -149,7 +167,7 @@ def focused(own_pid=None, pid=None) -> dict:
     bundle = str(app.bundleIdentifier()) if app and app.bundleIdentifier() else None
     for wait in (0, 0.15, 0.3):            # an app that was just told to answer needs a moment
         time.sleep(wait)
-        el = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
+        el = _keyboard_in(pid, wake=wait > 0)
         if el is not None:
             break
     if (el is None or bundle in TERMINAL_APPS) and macos.secure_input():      # sudo, or an app that doesn't say
@@ -869,7 +887,12 @@ SUBMIT = re.compile(r"^(submit|send|save|continue|next|done|ok|sign up|sign in|l
                     r"enviar|guardar|gravar|continuar|seguinte|concluir|entrar|iniciar sessao|iniciar sessão|registar|"
                     r"criar( conta)?|aplicar)$", re.I)
 EDGES = {"AXWebArea", "AXWindow", "AXSheet", "AXApplication"}
-NEAR = 320                             # pt: a field further down than this is another part of the page
+NEAR = 320                             # pt: a field further down than this is another part of the page,
+FAR = 700                              # unless it looks like the same form (see _same_form)
+# boxes where Return is what you want: a search, a comment under a post, a chat
+ALONE = re.compile(r"^\W*(search|find|filter|procur|buscar|filtr)|\bsearch\b|pesquis|comment|\breply\b|\bchat|\bask\b|message|"
+                   r"newsletter|subscribe|coment[aá]|\bresponder\b|mensage", re.I)
+STOPS = re.compile(r"search|\bgo\b|post|publish|subscribe|reply|comment|pesquis|procur|buscar|publicar|subscrever|responder|comentar", re.I)
 
 
 def next_field(send=True) -> dict:
@@ -877,27 +900,28 @@ def next_field(send=True) -> dict:
     ({pressed: name} when its button was pressed, never without send), or {} when this isn't a form."""
     global _moved_to
     pid = _front()
-    el = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedUIElement") if pid else None
+    el = _keyboard_in(pid) if pid else None
     el = _field_of(el) if el is not None else None           # the keyboard is in the day of a date
     role = _role(el) if el is not None else None
     if el is None or not _is_field(el, role):
         return {}
     if (role == "AXSearchField" or _text(_attr(el, "AXSubrole")) == "AXSearchField") and el != _moved_to:
         return {}                      # a search box, unless the form itself led here
-    if macos.CHAT_BOX.search(_name(el)) and role == "AXTextArea":
-        return {}
+    chat = role == "AXTextArea" and macos.CHAT_BOX.search(_name(el))
+    if chat and re.search(r"\bbody\b", _name(el), re.I):
+        return {}                      # a mail
     # the smallest part of the page around this field that has other fields too, then one
     # level more at a time while the fields stay close together
-    box, fields, buttons, t = el, [], [], time.time()
+    box, fields, buttons, order, t = el, [], [], [], time.time()
     for _ in range(14):
         if time.time() - t > 1.2:
             break
         up = _attr(box, "AXParent")
         if up is None or _role(up) == "AXApplication":
             break
-        got, btn = _inside(up)
+        got, btn, line = _inside(up)
         if len(got) > len(fields) and el in got:
-            fields, buttons = got, btn
+            fields, buttons, order = got, btn, line
         box = up
         sub = _text(_attr(up, "AXSubrole")) or ""
         if _role(up) in EDGES or sub.startswith("AXLandmark") or sub == "AXForm":
@@ -905,17 +929,42 @@ def next_field(send=True) -> dict:
     if len(fields) < 2 or el not in fields:
         return {}
     i, f = fields.index(el), _frame(el)
+    alone = (chat or ALONE.search(_name(el))) and not any(
+        _role(o) in ("AXTextField", "AXComboBox") and _lined_up(f, _frame(o)) and _close(f, _frame(o))
+        and not ALONE.search(_name(o)) for o in fields if o != el)
+    if chat and alone:
+        return {}                      # a chat. "Message" under a name and an email is part of a form
+    win = _attr(el, "AXWindow")
+    win = _frame(win) if win is not None else None
     group = _attr(el, "AXParent") if role == "AXRadioButton" else None
     for nxt in fields[i + 1:]:
         g = _frame(nxt)
         if group is not None and _role(nxt) == "AXRadioButton" and _attr(nxt, "AXParent") == group:
             continue                   # one question, several buttons
-        if not g or not f or g[1] - f[1] - f[3] > NEAR or g[1] + g[3] < f[1]:
+        if g and win and (g[0] + g[2] <= win[0] or g[0] >= win[0] + win[2]):
+            continue                   # tucked away beside the page: a trap for spam robots
+        if not g or not f:
+            break
+        unseen = g[3] <= 3             # scrolled out of sight
+        if unseen:
+            if alone or _sends_between(order, el, nxt):
+                break
+            f, g = _bring(el, nxt)
+            if not g or g[3] <= 3:
+                continue               # it's hidden, not out of sight
+            if not f or f[3] <= 3:     # more than a screen away
+                AXUIElementPerformAction(el, "AXScrollToVisible")
+                f = None
+                break
+        if (g[1] - f[1] - f[3] > NEAR or g[1] + g[3] < f[1]) and not _same_form(el, f, nxt, g, order):
+            if unseen:
+                AXUIElementPerformAction(el, "AXScrollToVisible")      # back to where you were
             break
         AXUIElementPerformAction(nxt, "AXScrollToVisible")
         if _keyboard_to(nxt):
             _moved_to = nxt
             return dict(moved=_frame(nxt) or g, name=_name(nxt))
+    f = f or _frame(el)
     if i == 0 and not any(_close(f, _frame(o)) for o in fields[1:]):
         return {}                      # a field on its own
     if role in ("AXTextField", "AXComboBox"):
@@ -927,31 +976,69 @@ def next_field(send=True) -> dict:
     return dict(last=True, stuck=True)
 
 
+def _lined_up(a, b):
+    return bool(a and b) and (abs(a[0] - b[0]) < 40 or abs(a[2] - b[2]) < 40)
+
+
+def _same_form(el, f, nxt, g, order) -> bool:
+    """The next field is far down, or at the top of a second column: is it still the same form?
+    Both have a name, they line up, and no button that sends something is in between."""
+    if not (_in_page(el) and _in_page(nxt)) or any(not _name(o) or ALONE.search(_name(o)) or _role(o) == "AXSearchField" or
+                                                   _text(_attr(o, "AXSubrole")) == "AXSearchField" for o in (el, nxt)):
+        return False
+    if g[1] > f[1]:
+        ok = g[1] - f[1] - f[3] <= FAR and abs(g[0] - f[0]) < 40
+    else:
+        ok = f[1] - g[1] <= FAR and g[0] >= f[0] + f[2] - 4 and abs(g[2] - f[2]) < 40
+    return ok and not _sends_between(order, el, nxt)
+
+
+def _sends_between(order, el, nxt) -> bool:
+    return any(_role(b) == "AXButton" and (SUBMIT.match(_name(b)) or STOPS.search(_name(b)))
+               for b in order[order.index(el) + 1:order.index(nxt)])
+
+
+def _bring(el, nxt):
+    """Scroll nxt into view, and wait until the page stands still: (frame of el, frame of nxt)."""
+    AXUIElementPerformAction(nxt, "AXScrollToVisible")
+    t, was, g = time.time(), None, None
+    while time.time() - t < 0.9:
+        time.sleep(0.08)
+        g = _frame(nxt)
+        if g and g[3] > 3 and g == was:
+            break
+        was = g
+    return _frame(el), g
+
+
 def _is_field(el, role):
     return role in FIELDS or (role == "AXList" and _listbox(el)) or (role == "AXButton" and
                                                                       (_text(_attr(el, "AXSubrole")) == "AXSwitch" or _file(el)))
 
 
 def _close(a, b):
-    return bool(a and b) and abs(a[1] - b[1]) < NEAR
+    return bool(a and b) and a[3] > 3 and b[3] > 3 and abs(a[1] - b[1]) < NEAR
 
 
 def _inside(box, max_nodes=1500, max_s=0.6):
-    """(fields, buttons) inside, in reading order."""
-    fields, buttons, todo, seen, t = [], [], [box], 0, time.time()
+    """(fields, buttons, both together) inside, in reading order."""
+    fields, buttons, order, todo, seen, t = [], [], [], [box], 0, time.time()
     while todo and seen < max_nodes and time.time() - t < max_s:
         node = todo.pop()
         seen += 1
         role = _role(node)
         if _is_field(node, role):
             f = _frame(node)
-            if f and f[2] > 3 and f[3] > 3 and _attr(node, "AXEnabled") is not False:
+            # Chrome makes what is scrolled out of sight 1 pt high
+            if f and f[2] > 3 and (f[3] > 3 or (f[3] > 0 and _in_page(node))) and _attr(node, "AXEnabled") is not False:
                 fields.append(node)
+                order.append(node)
             continue
         if role == "AXButton":
             buttons.append(node)
+            order.append(node)
             continue
         if role in ("AXMenuBar", "AXToolbar", "AXMenu"):
             continue
         todo.extend(reversed(list(_attr(node, "AXChildren") or [])[:300]))
-    return fields, buttons
+    return fields, buttons, order

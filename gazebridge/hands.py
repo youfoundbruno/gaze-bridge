@@ -42,7 +42,7 @@ HELD = {"beer", "book", "bottle", "bubble_tea", "coffee", "cup", "drink", "drink
         "white_wine", "wine", "wine_bottle"}
 
 
-def held_thing(rgb, h) -> str | None:
+def held_thing(rgb, h, sure=0.4) -> str | None:
     """A cup, bottle, phone… in this hand, as macOS's own image recognition sees it (offline), or None."""
     import cv2
     import Vision
@@ -58,7 +58,7 @@ def held_thing(rgb, h) -> str | None:
     Vision.VNImageRequestHandler.alloc().initWithData_options_(NSData.dataWithBytes_length_(data, len(data)), None) \
         .performRequests_error_([req], None)
     best = max((r for r in req.results() or [] if str(r.identifier()) in HELD), key=lambda r: r.confidence(), default=None)
-    return str(best.identifier()) if best is not None and best.confidence() > 0.4 else None
+    return str(best.identifier()) if best is not None and best.confidence() > sure else None
 
 
 def warm_up():
@@ -123,6 +123,7 @@ class Hands:
         self._thumb_since = None
         self._down_since = None
         self._hand_t = self._thumb_t = self._palm_t = 0.0      # last time: a hand, a thumb, an open hand
+        self.expected = False    # you just wrote something by voice: a thumb is likely meant
         self._thumb_done = None  # the thumb that already counted: lower it before it counts again
         self._palm_done = False  # the same for the open hand
         self._pinch_open = False # another finger was out during this pinch
@@ -380,7 +381,7 @@ class Hands:
         """Asked once, just before a sign counts: is there a cup or a phone in that hand?"""
         try:
             img, h = self._picture or (None, None)
-            what = held_thing(img.numpy_view(), h) if img is not None else None
+            what = held_thing(img.numpy_view(), h, 0.7 if self.expected else 0.4) if img is not None else None
         except Exception as e:
             self.log("couldn't check what the hand holds:", repr(e))
             return False

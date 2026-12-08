@@ -563,6 +563,7 @@ def camera_loop(st: State, cap):
             if asked is None and HANDS.asked is not None and time.time() - st.answered > 1:
                 st.asked_end = time.time()
             HANDS.asked, HANDS.palm_only = asked, idle
+            HANDS.expected = time.time() - max(st.moved_to[0] if st.moved_to else 0, VOICE.typed_at if VOICE is not None else 0) < 15
         if holding and (st.calibrating or not (HANDS.gestures or (HANDS.signs and not (HANDS.wand.on or HANDS.air.down)))):
             let_go(st)                        # Hand Control was just turned off
         if abs(time.time() - away_t) > 2:

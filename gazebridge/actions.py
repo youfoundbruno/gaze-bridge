@@ -119,6 +119,7 @@ class VoiceController:
         self.mode = None
         self.lips = None
         self._typed_in = None               # the app that got the last dictated text
+        self.typed_at = 0.0
         self._pending = None                # (until, what to do): waiting for the user's OK
         self.shots = Path(args.home) / "shots"
         self._loading = False
@@ -169,6 +170,7 @@ class VoiceController:
                 self._pending = None
         try:
             self.mode = mode
+            self._typed_in = None
             self.lips = lips
             gx, gy, level, sel = self._target()
             # Eye Control off and no wand: your face says which screen, and all of it is sent
@@ -645,7 +647,7 @@ class VoiceController:
         if not app or not macos.wait_front(app, 1.0) or not macos.paste_items([("text", text)], only_in=app):
             self.log("not typed: the field's app isn't in front", app)
             return self._not_sent(text, "the text field's app isn't in front")
-        self._typed_in = app
+        self._typed_in, self.typed_at = app, time.time()
         self.log("typed into", app)          # never the words
         self.st.undo = (0.0, None)           # the app's own undo takes the words out
         self.hud("typed", text=text)
@@ -715,7 +717,6 @@ class VoiceController:
         Return if they didn't get there."""
         if not self.busy.locked() or not (self.mode == "dictate" or (self.snapshot or {}).get("field")):
             return True
-        self._typed_in = None
         if not self.busy.acquire(timeout=20):
             return False
         self.busy.release()
