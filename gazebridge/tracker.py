@@ -192,8 +192,20 @@ class State:
         self.composer_bundles = set(args.composer_app)
         self.ui_queue: queue.Queue = queue.Queue()
         self.work_queue: queue.Queue = queue.Queue()
+        self.gesture_queue: queue.Queue = queue.Queue()
+        self.asked_end = self.answered = 0.0      # when a question went away, and when a thumb answered one
         self.last_cursor = None
         self.load()
+
+    def gesture(self, ev):
+        """From the camera thread. Scrolling that's still waiting becomes one bigger scroll."""
+        q = self.gesture_queue
+        if ev[0] == "scroll":
+            with q.mutex:
+                if q.queue and q.queue[-1][1][0] == "scroll":
+                    q.queue[-1] = (time.time(), ("scroll", q.queue[-1][1][1] + ev[1]))
+                    return
+        q.put((time.time(), ev))
 
     def pointer_mode(self) -> bool:
         """The mouse pointer (or the wand), not your eyes, says what you mean."""
@@ -439,9 +451,9 @@ def let_go(st: State):
     if st.choice is not None:
         threading.Thread(target=close_choice, args=(st,), daemon=True).start()
     if HANDS.wand.talking:
-        st.work_queue.put(("gesture", ("talk", None)))
+        st.gesture(("talk", None))
     if HANDS.asking:
-        st.work_queue.put(("gesture", ("ask", None)))
+        st.gesture(("ask", None))
     HANDS.release()
     st.ui_queue.put(("drag", False))
     st.ui_queue.put(("press", None))
@@ -522,16 +534,17 @@ def camera_loop(st: State, cap):
     while True:
         if (st.stopped or st.paused) != idle:
             idle = not idle
-            if HANDS is not None:
-                HANDS.palm_only = idle
-                if idle:
-                    let_go(st)
+            if HANDS is not None and idle:
+                let_go(st)
             st.recent_samples.clear()         # stale samples would spoil a later recenter
         holding = HANDS is not None and (HANDS.wand.on or HANDS.air.down or HANDS.asking)
         if HANDS is not None:
             HANDS.signs = st.signs and st.eyes_on and not HANDS.gestures
-            HANDS.asked = st.asked()
-        if holding and not (HANDS.gestures or HANDS.signs):
+            asked = st.asked()
+            if asked is None and HANDS.asked is not None and time.time() - st.answered > 1:
+                st.asked_end = time.time()
+            HANDS.asked, HANDS.palm_only = asked, idle
+        if holding and (st.calibrating or not (HANDS.gestures or (HANDS.signs and not (HANDS.wand.on or HANDS.air.down)))):
             let_go(st)                        # Hand Control was just turned off
         if abs(time.time() - away_t) > 2:
             away, away_t = macos.away(), time.time()
@@ -600,7 +613,7 @@ def camera_loop(st: State, cap):
                 for ev in HANDS.process(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
                                         ts, now, frame.shape[1], frame.shape[0]):
                     if ev[0] == "palm":
-                        st.work_queue.put(("gesture", ev))
+                        st.gesture(ev)
             else:
                 time.sleep(0.05)
             continue
@@ -612,7 +625,7 @@ def camera_loop(st: State, cap):
         mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         res = lm.detect_for_video(mp_img, ts)
         # only waiting for a sign: a few looks a second are enough until there's a hand
-        if HANDS is not None and HANDS.active and (HANDS.gestures or HANDS.writing or HANDS.touch_frame is not None
+        if HANDS is not None and HANDS.active and not st.calibrating and (HANDS.gestures or HANDS.writing or HANDS.touch_frame is not None
                                                    or HANDS.asking or HANDS.status["seen"] or now - hands_t > 0.15):
             hands_t = now
             try:
@@ -622,7 +635,7 @@ def camera_loop(st: State, cap):
                     fy = [p.y for p in res.face_landmarks[0]]
                     face_box = (min(fx), min(fy), max(fx), max(fy))
                 for ev in HANDS.process(mp_img, ts, now, W, H, face_box):
-                    st.work_queue.put(("gesture", ev))
+                    st.gesture(ev)
             except Exception as e:
                 log("hand tracking error:", repr(e))
 
@@ -635,6 +648,8 @@ def camera_loop(st: State, cap):
         st.face = s is not None
         if s is not None:
             st.head = (now, s.vec)
+        elif now - st.head[0] > 1:            # nobody there: nothing is being looked at
+            st.gaze = st.raw_gaze = None
         if st.asking:
             st.lips.add(now, res.face_landmarks[0] if s is not None else None, s.yaw if s is not None else 0.0, W / H)
         check_conditions(st, frame, res.face_landmarks[0] if s is not None else None, s.blink if s is not None else 0.0)
@@ -842,14 +857,25 @@ def worker_loop(st: State):
                         log("look:", *seen)
             elif kind == "crop":
                 fix.crop = take_crop(st, fix.x, fix.y, fix.info, f"fix-{fix.id}", fix.level)
-            elif kind == "gesture":
-                do_gesture(st, fix)
             elif kind == "phone":
                 do_phone(st)
         except Exception as e:
             log("worker error:", repr(e))
         if kind == "lookup":
             fix.looking = False
+
+
+def gesture_loop(st: State):
+    """Gestures don't wait for what your eyes look up. One that did wait too long no longer counts."""
+    while True:
+        t, ev = st.gesture_queue.get()
+        try:
+            if ev[0] in ("enter", "undo", "click", "go", "space", "palm") and time.time() - t > 1:
+                log("gesture too late:", ev[0])
+            else:
+                do_gesture(st, ev)
+        except Exception as e:
+            log("gesture error:", repr(e))
 
 
 def snap_cursor(st: State, fix):
@@ -1110,6 +1136,8 @@ def press_return(st: State):
 
 def do_gesture(st: State, ev):
     kind, val = ev
+    if st.calibrating and kind in ("palm", "enter", "undo", "click", "go", "space", "scroll"):
+        return
     if kind == "palm":
         st.ui_queue.put(("menu", "pause"))
         hud(st, "resumed" if st.paused else "paused")
@@ -1125,6 +1153,9 @@ def do_gesture(st: State, ev):
             sound("Pop")                                   # held 1 s: now you're dragging
             st.ui_queue.put(("ripple", (*HANDS.wand.p, "#bf5af2")))
         return
+    if kind == "unpress":                                  # the hand went away while pinching
+        st.ui_queue.put(("press", None))
+        return st.ui_queue.put(("field", None))
     if kind == "wand_press":
         st.ui_queue.put(("press", val))
         if st.choice is None:
@@ -1191,8 +1222,11 @@ def do_gesture(st: State, ev):
         st.control = None
         return
     if kind in ("enter", "undo"):
-        if answer(st, kind == "enter") or not HANDS.gestures:      # Hand Control off: a thumb only answers
+        if answer(st, kind == "enter"):
+            st.answered = time.time()
             return
+        if not HANDS.gestures or time.time() - st.asked_end < 2:      # Hand Control off: a thumb only answers.
+            return                                                   # Or it was for a question that just went away
     if kind in ("undo", "go"):
         threading.Thread(target=undo if kind == "undo" else go, args=(st,) if kind == "undo" else (st, val), daemon=True).start()
         return
@@ -1671,7 +1705,7 @@ class UI:
         st = self.st
         cfg = dict(glow=self.glow.visible if self.glow else True, glow_follow=self.glow.follow if self.glow else True,
                    hints=st.conf.guidance, lips_only=st.lip_check, signs=st.signs, head_help=st.refine.on if st.refine is not None else self._cfg.get("head_help", True),
-                   bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
+                   bold=self.bold, gestures=HANDS.gestures if HANDS is not None else self._cfg.get("gestures", True),
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch, air_write=st.air_write,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
                    login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
@@ -2983,6 +3017,7 @@ def main():
         # No camera or no permission: keep running, say so, and start when there is one.
         threading.Thread(target=camera_thread, args=(st,), daemon=True).start()
     threading.Thread(target=worker_loop, args=(st,), daemon=True).start()
+    threading.Thread(target=gesture_loop, args=(st,), daemon=True).start()
     threading.Thread(target=iphone_watch, args=(st,), daemon=True).start()
     st.http_key = http_key()
     try:

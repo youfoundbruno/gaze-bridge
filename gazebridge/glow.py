@@ -158,7 +158,7 @@ class GlowOverlay:
     def update(self, gaze, screen_id, fixation, hidden=False, level="element", radius=None):
         now = time.time()
         dt, self.t = now - self.t, now
-        if hidden or gaze is None or not self.visible:
+        if hidden or gaze is None:
             self._fade_all()
             self.spring.x = None
             return
@@ -178,6 +178,8 @@ class GlowOverlay:
             self._update_window(fixation)
         elif self.window:
             self.window = None
+        if not self.visible:                 # nothing to see, but a pinch or "click" still knows what you look at
+            return self._hide_all()
         if self.last_screen is not None and sl.d["id"] != self.last_screen:
             self._flash_edge(sl)
         self.last_screen = sl.d["id"]
@@ -213,6 +215,11 @@ class GlowOverlay:
         return self.screens.get(screen_id) or next(iter(self.screens.values()))
 
     def _fade_all(self):
+        self._hide_all()
+        self.snap = None
+        self.window = None
+
+    def _hide_all(self):
         Q.CATransaction.begin()
         Q.CATransaction.setAnimationDuration_(0.2)
         for s in self.screens.values():
@@ -221,8 +228,6 @@ class GlowOverlay:
             s.win.setOpacity_(0.0)
             s.edge.setOpacity_(0.0)
         Q.CATransaction.commit()
-        self.snap = None
-        self.window = None
 
     # ---------------------------------------------------------------- snapping
     @staticmethod

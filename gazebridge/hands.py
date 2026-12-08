@@ -63,14 +63,20 @@ class Hands:
         self._last_ts = -1
         self.status = {"seen": False, "t": 0.0}
         self.suspect = False     # this detection may be an ear / face edge
+        self.touching = False    # a real hand, resting on your face
         self._wand_arm = None
         self._vee_since = None
+        self._palm_wand = None   # since when the hand is open with the wand on
         self._scroll_y = None
         self.wand = Wand()
         self._wand_until = 0.0
         self._wand_pinch = False
         self._thumb_since = None
         self._down_since = None
+        self._hand_t = self._thumb_t = self._palm_t = 0.0      # last time: a hand, a thumb, an open hand
+        self._thumb_done = None  # the thumb that already counted: lower it before it counts again
+        self._palm_done = False  # the same for the open hand
+        self._pinch_open = False # another finger was out during this pinch
         self._open = []          # (time, x, y, open, hand size) for the open hand
         self._flick = []         # (time, x, y) while two fingers are up
         self._flick_rest = True  # the hand came to rest since the last flick
@@ -94,8 +100,24 @@ class Hands:
         self.wand.stop()
         self.air.update(None, None, False)
         self._touch_pinch = self._wand_pinch = False
-        self._wand_arm = self._vee_since = self._pinch_t = None
+        self._forget()
         self.asking, self._call_since, self._hush = False, None, None
+
+    def _forget(self):
+        """The hand was gone: whatever it was starting to do doesn't count any more."""
+        self._thumb_since = self._down_since = self._palm_since = self._point_since = None
+        self._wand_arm = self._vee_since = self._palm_wand = self._pinch_t = None
+
+    def _end_wand(self, ev):
+        if self.wand.down:
+            ev.append(("drag", False))
+        elif self.wand.pending:
+            ev.append(("unpress", None))
+        if self.wand.talking:
+            ev.append(("talk", False))
+        self.wand.stop()
+        self._wand_pinch = False
+        ev.append(("wand", False))
 
     # ------------------------------------------------------------- writing
     def begin_write(self):
@@ -134,14 +156,28 @@ class Hands:
         # mostly over the head and not clearly bigger than an ear
         return inside > 0.5 and size < 0.55 * fw * ar
 
+    @staticmethod
+    def _touching(h, ar, face):
+        """A hand resting on your face or under your chin: as far from the camera as your face, so
+        no bigger next to it than a real hand is. Held out in front of you, it looks bigger."""
+        if face is None:
+            return False
+        fx0, fy0, fx1, fy1 = face
+        fw = fx1 - fx0
+        if _d(h[0], h[9], ar) > 0.95 * fw * ar:
+            return False
+        zx0, zx1, zy0, zy1 = fx0 - 0.15 * fw, fx1 + 0.15 * fw, fy0 - 0.2 * fw * ar, fy1 + 0.1 * fw * ar
+        return sum(zx0 < p.x < zx1 and zy0 < p.y < zy1 for p in h) >= 7      # a third of the hand
+
     def process(self, mp_image, ts_ms, now, W, H, face=None):
         if ts_ms <= self._last_ts:
             ts_ms = self._last_ts + 1
         self._last_ts = ts_ms
         res = self.lm.detect_for_video(mp_image, ts_ms)
         self.suspect = bool(res.hand_landmarks) and self._suspect(res, res.hand_landmarks[0], W / H, face)
+        self.touching = bool(res.hand_landmarks) and self._touching(res.hand_landmarks[0], W / H, face)
         self._coach(res, now, W, H)
-        if self.suspect and not self.wand.on and self.gestures:
+        if (self.suspect or self.touching) and not self.wand.on and self.gestures:
             self.status["hint"] = "away_face"
         if not res.hand_landmarks:
             with self.lock:
@@ -158,12 +194,7 @@ class Hands:
             else:
                 self._call_since = self._hush = None
             if self.wand.on and now > self._wand_until and not self.asking:
-                if self.wand.down:
-                    ev.append(("drag", False))
-                if self.wand.talking:
-                    ev.append(("talk", False))
-                self.wand.stop()
-                ev.append(("wand", False))
+                self._end_wand(ev)
             return ev
         h = res.hand_landmarks[0]
         ar = W / H
@@ -293,18 +324,21 @@ class Hands:
 
     def _thumb(self, up, now, ev):
         """Thumb held up: Return or the next field. Held down: undo. Either answers a question on
-        screen; one that has only just appeared, when you keep holding it."""
+        screen; one that has only just appeared, when you keep holding it. Once each time it's shown."""
+        if now - self._thumb_t > 0.3:
+            self._thumb_done = self._thumb_since = self._down_since = None
+        self._thumb_t = now
         soon = self.asked is not None and now - self.asked < self.READ_S
         if up:
             self._down_since, self._thumb_since = None, self._thumb_since or now
-            if now - self._thumb_since > 0.6 and not soon:
+            if now - self._thumb_since > 0.6 and not soon and self._thumb_done != "up":
                 ev.append(("enter", None))
-                self._thumb_since = now + 2.0
+                self._thumb_done = "up"
         else:
             self._thumb_since, self._down_since = None, self._down_since or now
-            if now - self._down_since > 0.7 and not soon:
+            if now - self._down_since > 0.7 and not soon and self._thumb_done != "down":
                 ev.append(("undo", None))
-                self._down_since = now + 1.5
+                self._thumb_done = "down"
 
     FLICK_V = 1.3             # camera widths per second
 
@@ -351,8 +385,10 @@ class Hands:
             return False, 0
         vx, vy = (x - last[0][1]) / dt / size, (y - last[0][2]) / dt / size
         still = math.hypot(vx, vy) < 1.5
-        if still and all(ext) and not self.suspect and now > self._swipe_block:
-            self._sweep_rest = now
+        rest = [q for q in f if now - q[0] <= 0.25]
+        if still and all(ext) and not (self.suspect or self.touching) and now > self._swipe_block and now - rest[0][0] > 0.17 \
+                and max(max(q[i] for q in rest) - min(q[i] for q in rest) for i in (1, 2)) < max(0.2 * size, 0.014):
+            self._sweep_rest = now                 # really at rest: waving only turns around
         if self._sweep_rest is None or now - self._sweep_rest > 0.6 or abs(vx) < self.SWEEP_V or abs(vx) < 2 * abs(vy):
             return still, 0
         way = 1 if vx > 0 else -1
@@ -364,14 +400,15 @@ class Hands:
         return still, way
 
     def _palm(self, held, now, ev):
-        """An open hand, fingers up, held still for a second: pause or resume."""
+        """An open hand, fingers up, held still for a second: pause or resume. Once, and not at the
+        end of a swipe: close or lower your hand before it counts again."""
         if not held:
             self._palm_since = None
             return
         self._palm_since = self._palm_since or now
-        if now - self._palm_since > 1.0:
+        if now - self._palm_since > 1.0 and not self._palm_done:
             ev.append(("palm", None))
-            self._palm_since = now + 2.0           # don't repeat right away
+            self._palm_done = True
 
     def _gestures(self, h, ar, pinch, ext, u, v, now):
         """Hand poses (gestures on):
@@ -397,6 +434,17 @@ class Hands:
         thumbs_up = not any(ext) and thumb_out and h[4].y < min(h[i].y for i in (6, 10, 14, 18)) - clear
         thumbs_down = not any(ext) and thumb_out and h[4].y > max(h[i].y for i in (5, 6, 10, 14, 17, 18)) + clear
 
+        if now - self._hand_t > 0.3:
+            self._forget()
+        self._hand_t = now
+        if now - self._palm_t > 0.3:
+            self._palm_done = False
+        if palm:
+            self._palm_t = now
+        off_face = not (self.suspect or self.touching)
+        # a question may be answered from far away, but never by a chin resting on a fist
+        thumb = (thumbs_up or thumbs_down) and not self.touching and (self.asked is not None or not self.suspect)
+
         still, swept = self._motion((1 - h[9].x) * ar, h[9].y, size, ext, now)
         stop = palm and still and h[12].y < h[0].y - size
 
@@ -418,35 +466,34 @@ class Hands:
                 return ev
 
         if not self.gestures:                      # only the signs
-            if (thumbs_up or thumbs_down) and (self.asked is not None or not self.suspect):
+            if thumb:
                 self._thumb(thumbs_up, now, ev)
             else:
                 self._thumb_since = self._down_since = None
-            self._palm(stop and not self.suspect, now, ev)
+            self._palm(stop and off_face, now, ev)
             return ev
 
         # ---- wand: knuckle-anchored so pinching doesn't move the pointer
         wx, wy = 1 - h[5].x, h[5].y
-        if point and not self.wand.on and not self.suspect:
+        if point and not self.wand.on and off_face:
             self._wand_arm = self._wand_arm or now
             if now - self._wand_arm > 0.25:     # a deliberate point, not a passing shape
                 self.wand.start()
                 ev.append(("wand", True))
-        elif not point or self.suspect:
+        elif not point or not off_face:
             self._wand_arm = None
         if self.wand.on and vee and not self.wand.down and not self.wand.talking and self.wand.pending is None:
             self._vee_since = self._vee_since or now
             if now - self._vee_since > 0.25:      # two fingers up: leave the wand and scroll
-                self.wand.stop()
-                ev.append(("wand", False))
+                self._end_wand(ev)
         else:
             self._vee_since = None
         if self.wand.on:
             self._wand_until = now + 1.5
-            if palm and not self.wand.talking:
-                self.wand.stop()
-                ev.append(("wand", False))
-            elif (thumbs_up or thumbs_down) and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
+            self._palm_wand = (self._palm_wand or now) if palm and not self.wand.talking else None
+            if palm and self._palm_wand and now - self._palm_wand > 0.5:      # a pinch may end in an open hand too
+                self._end_wand(ev)
+            elif thumb and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
                 self._thumb(thumbs_up, now, ev)   # Return or undo; the pointer waits
                 return ev
             else:
@@ -471,21 +518,25 @@ class Hands:
         # ---- open hand: held still = pause / resume, swiped sideways = switch desktop
         if swept:
             ev.append(("space", swept))
+            self._palm_done, self._palm_t = True, now
         if now < self._sweep_until:                # the hand is still on its way
             self._palm_since = self._pinch_t = None
             return ev
-        self._palm(stop and not self.suspect, now, ev)
-        # ---- pinch tap: click what the eyes selected
+        self._palm(stop and off_face, now, ev)
+        # ---- pinch tap: click what the eyes selected. Not while eating, or picking something up
         if pinch < 0.25 and self._pinch_t is None:
-            self._pinch_t, self._pinch_xy = now, (u, v)
+            self._pinch_t, self._pinch_xy, self._pinch_open = now, (u, v, wx, wy), off_face and any(ext[1:])
         elif pinch > 0.42 and self._pinch_t is not None:
             dt = now - self._pinch_t
-            moved = math.hypot(u - self._pinch_xy[0], v - self._pinch_xy[1])
-            if 0.06 < dt < 0.45 and moved < 0.05:
+            a, b, c, d = self._pinch_xy
+            if 0.06 < dt < 0.45 and math.hypot(u - a, v - b) < 0.05 and math.hypot((wx - c) * ar, wy - d) < 0.35 * size \
+                    and self._pinch_open and off_face:
                 ev.append(("click", None))
             self._pinch_t = None
+        elif self._pinch_t is not None:
+            self._pinch_open = off_face and (self._pinch_open or any(ext[1:]))
         # ---- thumbs up held = Return, thumbs down = undo
-        if (thumbs_up or thumbs_down) and self._pinch_t is None:
+        if thumb and self._pinch_t is None:
             self._thumb(thumbs_up, now, ev)
         else:
             self._thumb_since = self._down_since = None
