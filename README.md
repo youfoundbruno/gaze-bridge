@@ -118,7 +118,8 @@ window is drawn by `app/make_dmg.py`; the double-click install is `app/installer
 
 ## Using it
 
-- **First launch** opens the welcome guide. Calibration follows 13 dots on each display
+- **First launch** opens the welcome guide, and so does installing again after deleting the app
+  (your calibration and settings are kept). Calibration follows 13 dots on each display
   (about 25 seconds per screen). It's saved in `~/.gaze-bridge/`.
 - The built-in camera is used if there is one. Choose another in the menu bar (**Camera**), then recalibrate.
 

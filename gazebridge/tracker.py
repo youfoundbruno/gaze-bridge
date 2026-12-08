@@ -1145,7 +1145,8 @@ def do_gesture(st: State, ev):
         src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
         for down in (True, False):
             e = Q.CGEventCreateKeyboardEvent(src, code, down)
-            Q.CGEventSetFlags(e, Q.kCGEventFlagMaskControl)
+            # macOS's shortcut includes the Fn flag every arrow key has; without it nothing happens
+            Q.CGEventSetFlags(e, Q.kCGEventFlagMaskControl | Q.kCGEventFlagMaskSecondaryFn | Q.kCGEventFlagMaskNumericPad)
             Q.CGEventPost(Q.kCGHIDEventTap, e)
         return
     sel = st.selected

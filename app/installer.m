@@ -131,7 +131,8 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
 
     quit_running();
     NSURL *old = nil;
-    if ([fm fileExistsAtPath:target] &&
+    BOOL had = [fm fileExistsAtPath:target];
+    if (had &&
         ![fm trashItemAtURL:[NSURL fileURLWithPath:target] resultingItemURL:&old error:nil]) {
         [fm removeItemAtPath:draft error:nil];
         return drag;
@@ -141,6 +142,9 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
         [fm removeItemAtPath:draft error:nil];
         return drag;
     }
+    /* Not an update: a first install, or the app had been deleted. Settings and calibration
+       stay in the home folder, but the welcome guide shows again. */
+    if (!had) unlink([NSHomeDirectory() stringByAppendingPathComponent:@".gaze-bridge/onboarded"].fileSystemRepresentation);
     return nil;
 }
 
