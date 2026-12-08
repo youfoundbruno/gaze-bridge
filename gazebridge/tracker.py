@@ -111,7 +111,7 @@ class AXClient:
             return {"error": "accessibility lookup failed"}
 
 
-ONCE = ("press", "use_element", "choose", "set_value", "next_field", "options", "find_file", "focus", "go", "undo")
+ONCE = ("press", "use_element", "choose", "set_value", "next_field", "options", "find_file", "focus", "go", "undo", "place", "fix")
 AX = AXClient()
 VOICE = None
 HANDS = None        # hands.Hands, for air writing and gestures
@@ -131,6 +131,7 @@ class State:
         self.signs = True              # call sign and thumbs also with Hand Control off, while Eye Control is on
         self.lip_check = False         # with the call sign, only sound from when your lips move counts
         self.moved_to = (0.0, None)    # when thumbs up or "next field" led to a field, and where it is
+        self.picked = None             # what the wand selected: (when, "drag" | "word" | "line", from, to)
         self.undo = (0.0, None)        # when Gaze Bridge last changed a control, and in which app
         self.bounds: dict = {}         # display id -> (x, y, w, h) the saved dots belong to
         self.calibrating = False
@@ -223,6 +224,35 @@ class State:
 
     def wand_on(self) -> bool:
         return HANDS is not None and HANDS.wand.on
+
+    def say(self, key) -> str:
+        from . import ui_native
+        return ui_native.T(key)
+
+    def keep_picked(self):
+        """Our own ⌘C doesn't move the selection."""
+        if self.picked:
+            self.picked = (time.time(), *self.picked[1:])
+
+    def picked_at(self, p):
+        """[x, y, w, h] of what the wand selected, if this point is on it. Forgotten as soon as a key
+        or a button is pressed, or something scrolls: the text may be elsewhere then."""
+        if not self.picked:
+            return None
+        t, kind, a, b = self.picked
+        if min(macos.acted_age(), macos.scrolled_age()) < time.time() - t - 0.3:
+            return None
+        if kind != "drag":
+            w = 70 if kind == "word" else 400
+            return [a[0] - w, a[1] - 14, 2 * w, 28] if abs(p[0] - a[0]) <= w and abs(p[1] - a[1]) <= 14 else None
+        (x0, y0), (x1, y1) = (a, b) if (a[1], a[0]) <= (b[1], b[0]) or abs(a[1] - b[1]) < 14 and a[0] <= b[0] else (b, a)
+        if abs(y1 - y0) < 14:
+            lo, hi = sorted((x0, x1))
+            inside = lo - 10 <= p[0] <= hi + 10 and abs(p[1] - (y0 + y1) / 2) <= 18
+        else:                                # several lines: from here to the end, and up to there
+            lo, hi = sorted((x0, x1))
+            inside = y0 - 12 <= p[1] <= y1 + 12 and (p[1] > y0 + 12 or p[0] >= x0 - 10) and (p[1] < y1 - 12 or p[0] <= x1 + 10)
+        return [lo - 4, min(y0, y1) - 12, max(hi - lo, 8) + 8, abs(y1 - y0) + 24] if inside else None
 
     def wand_click(self, within=120.0):
         """Where the wand last clicked, if it was recent."""
@@ -949,7 +979,9 @@ def find_control(st: State, p):
     if f and f[0] <= p[0] <= f[0] + f[2] and f[1] <= p[1] <= f[1] + f[3]:
         c = dict(kind="text", frame=f, practice=True)
     else:
-        c = AX.call({"cmd": "control", "x": p[0], "y": p[1]}, 0.9)
+        c = AX.call({"cmd": "control", "x": p[0], "y": p[1], "area": st.picked_at(p)}, 0.9)
+        if c.get("kind") == "selection":
+            c["at"] = p
     if not c.get("kind"):
         return
     if c.get("blind"):
@@ -957,7 +989,7 @@ def find_control(st: State, p):
     st.control = (p, c)
     w = HANDS.wand
     if VOICE is not None and w.pending is not None and w.pending[1] == p:
-        w.hold_at = (p, c["kind"] in ("text", "choice", "menu"), helps(c))
+        w.hold_at = (p, c["kind"] in ("text", "choice", "menu"), helps(c), c["kind"])
         st.ui_queue.put(("field", c))
 
 
@@ -966,7 +998,7 @@ def helps(c) -> bool:
     video, a click goes where you point."""
     if c.get("arrow") or (c["kind"] == "slider" and max(c["frame"][2:]) >= 300):
         return False
-    return c["kind"] == "list" or c["kind"] in pickers.KINDS
+    return c["kind"] in ("list", "selection") or c["kind"] in pickers.KINDS
 
 
 def set_control(st: State, c, value) -> bool:
@@ -983,6 +1015,13 @@ def changed(st: State, c, ok=True):
 def show_options(st: State, c):
     """Put the options of a list or menu up, big and numbered; for a date, number or colour, a
     calendar, number pad or swatches."""
+    if c["kind"] == "selection":
+        names = (["say_replace"] if c["editable"] else []) + ["copy"] + (["cut", "paste", "delete"] if c["editable"] else ["search"]) \
+            + ((["ask"] if c["editable"] else ["translate", "ask"]) if st.ai else []) + ["more"]
+        if not (st.paused or st.stopped):
+            open_choice(st, c, dict(id=c["id"], local=True, options=[
+                dict(name=st.say("sel_" + n).replace("{ai}", st.ai.name if st.ai else ""), on=False, more=n == "more", do=n) for n in names]))
+        return
     if c["kind"] in pickers.KINDS:
         if not (st.paused or st.stopped):
             p = pickers.Picker(c, pickers.region())
@@ -1002,7 +1041,7 @@ def open_choice(st: State, c, got):
         while st.choice is ch:
             time.sleep(0.4)
             busy = VOICE is not None and VOICE.busy.locked()
-            ask = "alive" if ch.get("picker") else "still_open"
+            ask = "alive" if ch.get("picker") else "still_selected" if ch.get("local") else "still_open"
             if st.choice is ch and not busy and not ch.get("setting") and (
                     time.time() - ch["t"] > (60 if ch.get("picker") else 25) or AX.call({"cmd": ask, "of": ch["id"]}).get("result") is False):
                 close_choice(st, ch)
@@ -1015,7 +1054,7 @@ def close_choice(st: State, ch=None, chosen=False):
     ch, st.choice = st.choice, None
     HANDS.wand.choosing = False
     st.ui_queue.put(("choice", None))
-    if not chosen and not ch.get("picker"):
+    if not chosen and not ch.get("picker") and not ch.get("local"):
         AX.call({"cmd": "close", "of": ch["id"]})
 
 
@@ -1049,6 +1088,10 @@ def choose_option(st: State, ch, i):
     if ch.get("picker"):
         cells = ch["options"]
         return use_picker(st, ch, *ch["picker"].pick(i)) if i < len(cells) and cells[i]["act"] else None
+    if ch.get("local"):
+        close_choice(st, ch, chosen=True)
+        st.ui_queue.put(("field", None))
+        return VOICE.with_selection(ch["control"], ch["options"][i]["do"])
     name = ch["options"][i]["name"]
     got = AX.call({"cmd": "choose", "of": ch["id"], "i": i, "name": name})
     changed(st, ch["control"], bool(got.get("done")))
@@ -1172,6 +1215,11 @@ def do_gesture(st: State, ev):
         return
     if kind == "drag":
         st.ui_queue.put(("drag", val))
+        if not val and HANDS.wand.drag_from and HANDS.wand.p:
+            a, b, c = HANDS.wand.drag_from, HANDS.wand.p, st.control
+            if c and c[0] == a and c[1].get("one_line"):       # one line, wherever the hand went
+                b = (b[0], a[1])
+            st.picked = (time.time(), "drag", a, b)
         if val:
             st.ui_queue.put(("field", None))
             from .voice import sound
@@ -1191,7 +1239,8 @@ def do_gesture(st: State, ev):
         held, st.control = st.control, None
         if held and held[0] == val and st.choice is None:
             def show(c=held[1]):
-                AX.call({"cmd": "focus", "of": c["id"]}, 3.0)
+                if c["kind"] != "selection":
+                    AX.call({"cmd": "focus", "of": c["id"]}, 3.0)
                 show_options(st, c)
                 st.ui_queue.put(("field", None))
             threading.Thread(target=show, daemon=True).start()
@@ -1241,6 +1290,8 @@ def do_gesture(st: State, ev):
         st.ui_queue.put(("ripple", (*val, "#30d158")))
         st.ui_queue.put(("field", None))
         st.undo = (0.0, None)
+        n = HANDS.wand.clicks
+        st.picked = (time.time(), "word" if n == 2 else "line", val, val) if n > 1 else None
         if st.control and st.control[0] == val and st.control[1]["kind"] in ("choice", "menu") and st.choice is None \
                 and HANDS.wand.clicks == 1:
             threading.Thread(target=show_options, args=(st, st.control[1]), daemon=True).start()
@@ -1557,6 +1608,8 @@ class UI:
         "cal_done": ("checkmark.seal.fill", "#30d158", "cal_done", None, None, 3.0),
         "cal_failed": ("exclamationmark.triangle.fill", "#ff9f0a", "cal_failed", "cal_failed_sub", None, 4.0),
         "next_field": ("arrow.turn.down.right", "#30d158", "next_field", None, None, 1.8),
+        "not_there": ("text.magnifyingglass", "#ff9f0a", "not_there", "not_there_sub", None, 3.0),
+        "read_only": ("lock.fill", "#ff9f0a", "read_only", None, None, 2.6),
         "last_field": ("checkmark.rectangle", "#ff9f0a", "last_field", "last_field_sub", None, 3.5),
         "back": ("chevron.left", "#0a84ff", "went_back", None, None, 1.4),
         "forward": ("chevron.right", "#0a84ff", "went_forward", None, None, 1.4),
@@ -2285,7 +2338,10 @@ class UI:
                    "mouse": None, "field": "listening_type", "window": "listening_win"}.get(ev.get("mode"), "listening_cmd")
             if ev.get("mode") == "choose" and VOICE.control:
                 k = VOICE.control["kind"]
-                key = "listening_" + (k if k in ("switch", "file", "list") or k in pickers.KINDS else "choice")
+                key = "listening_" + (k if k in ("switch", "file", "list", "selection") or k in pickers.KINDS else "choice")
+                if k == "selection":
+                    key = {"say_replace": "listening_replace", "ask": "listening_ask"}.get(
+                        VOICE.control.get("want"), key if VOICE.control["editable"] else "listening_read")
             self.pill.show(d, "waveform", "#ff375f", self.N.T("listening"), self._t(key) if key else "", "meter", near=self._near())
             self.outline.paint("#ff375f")
             return
@@ -2303,7 +2359,7 @@ class UI:
             if self._hands():
                 subtitle = self._t("confirm_hand")
             title = title.replace("{what}", text if len(text) < 50 else text[:47] + "…")
-        elif text and kind in ("sent", "pasted", "not_understood", "typed"):
+        elif text and kind in ("sent", "pasted", "not_understood", "typed", "not_there"):
             subtitle = "“" + (text if len(text) < 60 else text[:57] + "…") + "”"
         elif text and kind in ("done", "phone", "next_field"):
             subtitle = text
@@ -2423,7 +2479,7 @@ class UI:
                     if ch is not None and i != "more":
                         threading.Thread(target=close_choice if i is None else choose_option,
                                          args=(st, ch) if i is None else (st, ch, i), daemon=True).start()
-                        if i is None and ch.get("picker") and not self.choices.over(*arg):
+                        if i is None and (ch.get("picker") or ch.get("local")) and not self.choices.over(*arg):
                             macos.click(*arg)          # next to our calendar or number pad: you meant what's there
                 elif kind == "menu":
                     self._do_cmd(arg)

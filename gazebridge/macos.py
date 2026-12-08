@@ -72,6 +72,10 @@ def input_age() -> float:
                                                          Quartz.kCGAnyInputEventType)
 
 
+def scrolled_age() -> float:
+    return Quartz.CGEventSourceSecondsSinceLastEventType(Quartz.kCGEventSourceStateHIDSystemState, Quartz.kCGEventScrollWheel)
+
+
 def acted_age() -> float:
     """Seconds since a key or the mouse button was last pressed."""
     return min(Quartz.CGEventSourceSecondsSinceLastEventType(Quartz.kCGEventSourceStateHIDSystemState, e)
@@ -570,15 +574,23 @@ KEY_V, KEY_RETURN = 9, 36
 
 
 def shortcut(what: str):
-    """"a", "c" or "v" with ⌘, or "delete". By the letter: on a French keyboard, ⌘A is another key."""
+    """"a", "c", "x" or "v" with ⌘, or "delete". By the letter: on a French keyboard, ⌘A is another key."""
     if what == "delete":
         return key(51)
     from AppKit import NSEvent
-    for code in ({"a": 0, "c": 8, "v": 9}[what], *range(51)):
+    for code in ({"a": 0, "x": 7, "c": 8, "v": 9}[what], *range(51)):
         e = Quartz.CGEventCreateKeyboardEvent(None, code, True)
         Quartz.CGEventSetFlags(e, 0)
         if str(NSEvent.eventWithCGEvent_(e).charactersIgnoringModifiers() or "").lower() == what:
             return key(code, cmd=True)
+
+
+def right_click(x, y):
+    for t in (Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp):
+        e = Quartz.CGEventCreateMouseEvent(None, t, (x, y), Quartz.kCGMouseButtonRight)
+        Quartz.CGEventSetFlags(e, 0)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+        time.sleep(0.03)
 
 
 def wait_front(bundle_id: str, timeout=1.5) -> bool:

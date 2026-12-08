@@ -12,7 +12,8 @@ import time
 import Quartz
 from ApplicationServices import (AXUIElementCopyActionNames, AXUIElementCopyElementAtPosition, AXUIElementGetPid,
                                  AXUIElementIsAttributeSettable,
-                                 AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout)
+                                 AXUIElementPerformAction, AXUIElementSetAttributeValue, AXUIElementSetMessagingTimeout,
+                                 kAXValueCGRectType)
 
 from Foundation import NSDate, NSRunLoop
 
@@ -89,7 +90,175 @@ def at(x, y) -> dict:
         again = macos.find_element_at(x, y)
         if again != el:
             el, got = again, _describe(again)
+    if not got and el is not None:         # a link in a text you write: the text is meant
+        box = _attr(el, "AXHighestEditableAncestor")
+        got = _describe(box) if box is not None and _role(box) in TEXT_INPUT_ROLES else got
     return got or (_describe(_deeper(el, x, y)) if el is not None and _role(el) in ("AXGroup", "AXWebArea") else {})
+
+
+# ---------------------------------------------------------------- the text in a field, and selected text
+_selected = (0.0, None, None, "")      # when it was pinched, the app, what has it, the text
+
+
+def _range(el):
+    try:
+        ok, r = macos.AXValueGetValue(_attr(el, "AXSelectedTextRange"), macos.kAXValueCFRangeType, None)
+        return (int(r[0]), int(r[1])) if ok else None
+    except Exception:
+        return None
+
+
+def _breaks_count(el, value) -> bool:
+    """In a web page's rich text, places are counted without the line breaks its value has."""
+    i = value.find("\n")
+    if i < 0 or _role(el) != "AXTextArea" or not _in_page(el):
+        return True
+    r = macos.AXValueCreate(macos.kAXValueCFRangeType, (len(value[:i].encode("utf-16-le")) // 2, 1))
+    err, got = macos.AXUIElementCopyParameterizedAttributeValue(el, "AXStringForRange", r, None)
+    return err != 0 or got is None or str(got) == "\n"
+
+
+def _select(el, a, b, value) -> bool:
+    """Select part of the text. Places count the way macOS does: an emoji is two."""
+    if _breaks_count(el, value):
+        plain = lambda s: s
+    else:
+        plain = lambda s: s.replace("\n", "")
+    n = lambda s: len(plain(s).encode("utf-16-le")) // 2
+    want = (n(value[:a]), n(value[a:b]))
+    if a < b and value[b:b + 1] in ("\n", "") and _in_page(el) and _role(el) == "AXTextArea":
+        # at the end of a paragraph, Chrome's selection would run on into the next one, and at the
+        # very end it does nothing: use the keys
+        if (a, b) == (0, len(value)):
+            macos.shortcut("a")
+        elif b - a > 80 or not _select(el, a, a, value):
+            return False
+        else:
+            for _ in range(b - a):
+                macos.key(124, shift=True)
+        for _ in range(8):
+            time.sleep(0.05)
+            if str(_attr(el, "AXSelectedText") or "").strip() == plain(value[a:b]).strip():
+                return True
+        return False
+    AXUIElementSetAttributeValue(el, "AXSelectedTextRange", macos.AXValueCreate(macos.kAXValueCFRangeType, want))
+    for _ in range(6):
+        time.sleep(0.05)
+        if _range(el) == want and (a == b or _attr(el, "AXSelectedText") == plain(value[a:b])):
+            return True
+    return False
+
+
+def _writing():
+    """(text field that has the keyboard, its text, where the cursor is in it), or None. Never a password."""
+    pid = _front()
+    el = _keyboard_in(pid) if pid else None
+    if el is None or macos.secure_input() or _text(_attr(el, "AXSubrole")) == "AXSecureTextField" or _bundle(el) in TERMINAL_APPS:
+        return None
+    if _role(el) not in TEXT_INPUT_ROLES:
+        el = _attr(el, "AXHighestEditableAncestor")
+        if el is None or _role(el) not in TEXT_INPUT_ROLES:
+            return None
+    value, at_ = _attr(el, "AXValue"), _range(el)
+    if not isinstance(value, str) or at_ is None or len(value) > 50000:
+        return None
+    value = str(value)
+    real = [i for i, c in enumerate(value) if c != "\n"] if not _breaks_count(el, value) else range(len(value))
+    raw = "".join(value[i] for i in real).encode("utf-16-le")
+
+    def back(i):
+        i = len(raw[:i * 2].decode("utf-16-le", "ignore"))
+        return real[i] if i < len(real) else len(value)
+    return el, value, back(at_[0]), back(at_[0] + at_[1])
+
+
+def place(end) -> dict:
+    """Before writing more by voice: the cursor to the end of a one-line field, and in a longer text
+    not in the middle of a word. Returns the characters around it."""
+    w = _writing()
+    if w is None:
+        return {}
+    el, value, a, b = w
+    if a == b:
+        to = len(value) if end else a
+        while not end and 0 < to < len(value) and value[to - 1].isalnum() and value[to].isalnum():
+            to += 1
+        if to != a and _select(el, to, to, value):
+            a = b = to
+    return dict(before=value[a - 1:a] if a else "", after=value[b:b + 1])
+
+
+def fix(said, what=None, one_line=True) -> dict:
+    """"Change Lisbon to Porto", said in a field: selects the old words, so that the new ones can be
+    pasted over them. {new, old}, {missing: words} when they aren't there, {} when it's no fix."""
+    from . import spoken
+    w = _writing()
+    got = spoken.fix(said, w[1], what, w[2]) if w else None
+    if got is None:
+        return {}
+    el, value = w[:2]
+    a, b, new = got
+    if a is None:                          # in a longer text it may well be words to write
+        return dict(missing=new) if one_line else {}
+    if b - a == len(value) and not one_line and len(value) > 600:
+        return dict(missing="")            # never a whole document
+    return dict(new=new, old=value[a:b]) if _select(el, a, b, value) else dict(missing="")
+
+
+def _bounds(el):
+    """Where the selected text is. Chrome doesn't say."""
+    try:
+        r = _attr(el, "AXSelectedTextRange")
+        err, got = macos.AXUIElementCopyParameterizedAttributeValue(el, "AXBoundsForRange", r, None) if r is not None else (1, None)
+        if err != 0 or got is None:
+            m = _attr(el, "AXSelectedTextMarkerRange")
+            err, got = macos.AXUIElementCopyParameterizedAttributeValue(el, "AXBoundsForTextMarkerRange", m, None) if m is not None else (1, None)
+        ok, f = macos.AXValueGetValue(got, kAXValueCGRectType, None) if err == 0 and got is not None else (False, None)
+        return [f.origin.x, f.origin.y, f.size.width, f.size.height] if ok and f.size.width > 1 and f.size.height > 1 else None
+    except Exception:
+        return None
+
+
+def selected_at(x, y, area=None) -> dict:
+    """The selected text, when this point is on it: {kind: "selection", text, editable, ...}.
+    area: where the wand selected something, if the point is in there."""
+    global _selected
+    pid = _front()
+    under = macos.find_element_at(x, y)
+    if not pid or under is None or AXUIElementGetPid(under, None)[1] != pid or macos.secure_input():
+        return {}
+    el = _keyboard_in(pid, wake=False)
+    text = _attr(el, "AXSelectedText") if el is not None and _text(_attr(el, "AXSubrole")) != "AXSecureTextField" else None
+    if not isinstance(text, str) or not text.strip():
+        return {}
+    f = _bounds(el)
+    if f and not (f[0] - 8 <= x <= f[0] + f[2] + 8 and f[1] - 8 <= y <= f[1] + f[3] + 8):
+        return {}
+    role, box = _role(el), el
+    if not f:
+        g = _frame(el)
+        whole = role in TEXT_INPUT_ROLES and str(text).strip() == (str(_attr(el, "AXValue") or "")).strip() \
+            and g and g[0] <= x <= g[0] + g[2] and g[1] <= y <= g[1] + g[3]
+        f = area or (g if whole else None)
+        if not f:
+            return {}
+    if role not in TEXT_INPUT_ROLES:
+        box = _attr(el, "AXHighestEditableAncestor")
+    bundle = _bundle(el)
+    edit = box is not None and bundle not in TERMINAL_APPS and (_settable(box, "AXValue") or _settable(box, "AXSelectedText"))
+    _selected = (time.time(), pid, el, str(text))
+    out = dict(kind="selection", id=_selected[0], text=str(text)[:20000], editable=bool(edit), frame=f, name="", bundle_id=bundle, pid=pid, arrow=False,
+               one_line=True, type=None)
+    if edit:
+        out["one_line"] = _role(box) not in ("AXTextArea", "AXWebArea", "AXGroup")
+        if _role(box) in ("AXTextField", "AXComboBox"):
+            out.update(_wants(box, _name(box)))
+    return out
+
+
+def still_selected(n) -> bool:
+    t, pid, el, text = _selected
+    return t == n and _front() == pid and _keyboard_in(pid, wake=False) == el and _attr(el, "AXSelectedText") == text
 
 
 def _before(el) -> str:

@@ -654,7 +654,7 @@ class Hands:
                 self._wand_pinch = self._pinching(h, ar, pinch, fist, turning, now)
                 if fist and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
                     return ev                         # the pointer waits where you left it
-                r = self.wand.update(wx, wy, self._wand_pinch, now, self._near_since, self._apart_since)
+                r = self.wand.update(wx, wy, self._wand_pinch, now, self._near_since, self._apart_since, (size, ar))
                 if r == "click":
                     ev.append(("wand_click", self.wand.p))
                 elif r in ("pick", "helper"):
@@ -720,6 +720,7 @@ class Wand:
     EDGE = 0.06               # overshoot, so every edge (Dock, menu bar) is reached before the band ends
     SMOOTH = (0.6, 1.0)   # steady when still, quick when the hand moves (in parts of the desktop, not pixels)
     HOLD_S = 1.0          # pinch shorter than this = click; longer = press and drag
+    PULL = (0.45, 0.7)    # on a text field, only a clear pull selects (sideways, up or down; in hand lengths)
 
     def __init__(self):
         import Quartz as Q
@@ -734,7 +735,9 @@ class Wand:
         self.f = OneEuro(*self.SMOOTH)
         self.src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
         self.last_click = None   # (time, point, count): for double and triple clicks
-        self.hold_at = None      # (pinched point, click it first, a pinch opens a helper), when it's on a control (set by the tracker)
+        self.drag_from = None    # where the last drag started
+        self.start_at = None     # where the hand was when it pinched
+        self.hold_at = None      # (pinched point, click it first, a pinch opens a helper, its kind), when it's on a control (set by the tracker)
         self.choosing = False    # a list of options is up: a pinch picks from it, the mouse isn't pressed
         self.talking = False     # pinch held on a control: speaking to it
         self.refresh()
@@ -803,8 +806,15 @@ class Wand:
                         p[i], push[i] = end, way * int(min(max(over, 2), 12))
         return tuple(p), tuple(push)
 
-    def update(self, x, y, pinched, now, since=None, apart=None):
-        """since: when thumb and finger met, apart: when they parted. A pinch is only sure a little later."""
+    def _pulled(self, x, y, p, anchor, hand) -> bool:
+        """Did the hand clearly move since the pinch? Nobody holds it perfectly still while talking."""
+        if hand is None:
+            return abs(p[0] - anchor[0]) + abs(p[1] - anchor[1]) > 170
+        size, ar = hand
+        return abs(x - self.start_at[0]) * ar > self.PULL[0] * size or abs(y - self.start_at[1]) > self.PULL[1] * size
+
+    def update(self, x, y, pinched, now, since=None, apart=None, hand=None):
+        """hand: (its length, the picture's shape). since: when thumb and finger met, apart: when they parted. A pinch is only sure a little later."""
         from . import macos
         u = (x - self.REGION_X[0]) / (self.REGION_X[1] - self.REGION_X[0])
         v = (y - self.REGION_Y[0]) / (self.REGION_Y[1] - self.REGION_Y[0])
@@ -831,7 +841,7 @@ class Wand:
             lc = self.last_click
             if lc and now - lc[0] <= self.dbl + 0.35 and abs(anchor[0] - lc[1][0]) + abs(anchor[1] - lc[1][1]) < 60:
                 anchor = lc[1]
-            self.pending, self.hold_at = (since, anchor), None
+            self.pending, self.hold_at, self.start_at = (since, anchor), None, (x, y)
             self._post(Q.kCGEventMouseMoved, anchor)
             self.p = self.sent = anchor
             return "press"
@@ -840,7 +850,12 @@ class Wand:
             if not pinched and self.choosing:
                 self.pending, self.p = None, anchor
                 return "pick"
-            if not pinched and self.hold_at and self.hold_at[0] == anchor and self.hold_at[2]:
+            hold = self.hold_at if self.hold_at and self.hold_at[0] == anchor else None
+            kind = hold[3] if hold and len(hold) > 3 else None
+            # two pinches select a word, and the third the line: that one isn't for the options yet
+            again = kind == "selection" and self.last_click is not None and self.last_click[1] == anchor \
+                and now - self.last_click[0] <= self.dbl + 0.35
+            if not pinched and hold and hold[2] and not again:
                 self.pending, self.p = None, anchor
                 return "helper"                   # a calendar, number pad… instead of a click
             if not pinched:                       # released within HOLD_S: a click
@@ -848,17 +863,17 @@ class Wand:
                 self.pending = None
                 self.p = anchor
                 return "click"
-            if now - t0 < self.HOLD_S:            # still deciding: pointer stays put
-                return None
-            still = abs(p[0] - anchor[0]) + abs(p[1] - anchor[1]) < 90
-            hold = self.hold_at if self.hold_at and self.hold_at[0] == anchor else None
+            pulled = self._pulled(x, y, p, anchor, hand) and now - t0 > 0.2
+            if now - t0 < self.HOLD_S and not (kind == "text" and pulled and not self.choosing):
+                return None                       # still deciding: pointer stays put
+            still = not pulled if kind in ("text", "selection") else abs(p[0] - anchor[0]) + abs(p[1] - anchor[1]) < 90
             if self.choosing or (hold and still):  # held still on a control: talk to it
                 if hold and hold[1] and not self.choosing:
                     self._click(anchor, now)
                 self.pending, self.talking, self.p = None, True, anchor
                 return "talk"
             self._post(Q.kCGEventLeftMouseDown, anchor)   # held long enough: start a drag
-            self.pending = None
+            self.pending, self.drag_from = None, anchor
             self.down, self.down_at = True, now
             self.p = self.sent = anchor
             return "drag"

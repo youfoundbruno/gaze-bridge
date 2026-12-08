@@ -30,7 +30,7 @@ def main():
             elif cmd == "use_element":
                 info = {"result": macos.use_element(q["batch"], int(q["n"]), q["how"])}
             elif cmd == "control":
-                info = controls.at(float(q["x"]), float(q["y"])) or controls.hidden_field_at(float(q["x"]), float(q["y"]))
+                info = controls.selected_at(float(q["x"]), float(q["y"]), q.get("area")) or controls.at(float(q["x"]), float(q["y"])) or controls.hidden_field_at(float(q["x"]), float(q["y"]))
                 if info.get("pid") == own_pid:
                     info = {}
             elif cmd == "options":
@@ -43,7 +43,11 @@ def main():
                 info = {"result": controls.close(q["of"])}
             elif cmd == "set_value":
                 info = {"result": controls.set_value(q["of"], q["value"])}
-            elif cmd in ("alive", "focus"):
+            elif cmd == "place":
+                info = controls.place(q["end"])
+            elif cmd == "fix":
+                info = controls.fix(q["said"], q.get("type"), q.get("one_line", True))
+            elif cmd in ("alive", "focus", "still_selected"):
                 info = {"result": getattr(controls, cmd)(q["of"])}
             elif cmd == "go":
                 info = controls.go(q["way"])

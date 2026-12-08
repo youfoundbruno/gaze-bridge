@@ -50,6 +50,7 @@ It also works on lists ("Portugal"), dates ("next Friday"), sliders ("70 percent
 | 🤏 | Pinch | clicks (twice: double click) |
 | 🤏 | Pinch, hold 1 s, move | drags |
 | 🤏 | Pinch and hold still on a field, list or slider | you say what goes in |
+| 🤏 | Pinch selected text | copy, replace by voice, ask your AI… |
 | ✌️ | Two fingers up or down | scrolls |
 | ✌️ | Two fingers flicked left or right | back, forward |
 | 🤙 | Call sign, held up | talks to your AI. Lower your hand to send |
@@ -170,6 +171,11 @@ It goes by the field's type, label, example text or name on the page.
 | "clear the field" | "limpa o campo" | one-line fields only |
 | "new line", "new paragraph" | "nova linha", "novo parágrafo" | in longer texts |
 | "select all", "copy that", "paste here" | "seleciona tudo", "copia isso", "cola aqui" | |
+| "change Lisbon to Porto" | "muda Lisboa para Porto" | changes just that |
+| "delete Lisbon", "delete the last word" | "apaga Lisboa", "apaga a última palavra" | |
+| "start over, Ana Costa" | "começa de novo, Ana Costa" | replaces everything (not in long texts) |
+
+Pinch and hold the same field again to add more: in a one-line field the words go at the end, in a longer text where you pinched.
 
 With the camera off, only "click", "double click", "scroll up", "scroll down" and "focus" work outside a text field.
 
@@ -205,7 +211,8 @@ It's on from the first start.
   - a **list with several choices**: "ham and onion". Naming ones that are all ticked already unticks them;
   - a **file** button opens the file window and searches it for the name you say;
   - **email, username, phone, web address, code and price** fields write it properly. See [Say it your way](#say-it-your-way);
-  - move your hand while holding to drag instead;
+  - move your hand while holding to drag instead. On a text field, a small drift doesn't matter: pull clearly to select text;
+- **pinch selected text** for its options: replace by voice, copy, cut, paste, delete, ask your AI, or **More…** for the app's own right-click menu. Text you can only read has copy, search and translate. **Pinch and hold it** to say the new words, or "make it shorter", "translate to English", "fix the spelling" (Claude or Codex does it and gets only that text). 👎 undoes it. In Chrome, that's text you selected with the wand, or a whole field;
 - **pinch a list or menu** (no hold) for the same big numbered options, and pinch the one you want. Pinch outside to close it (outside a calendar or number pad, that pinch also clicks what's there);
 - **pinch a date, time, number, colour or small slider** for a helper made for the hand: a big calendar (pinch its title to jump years), a clock, a number pad, colour swatches or slider steps. Wide sliders, such as a video's, still take a plain click. Safari and apps open their own colour panel;
 - a quick **pinch** without the wand clicks the element your eyes selected;

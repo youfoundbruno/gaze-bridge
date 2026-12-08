@@ -433,3 +433,115 @@ def edit(text: str) -> str | None:
     """"Next field", "clear the field", "scratch that": something to do, not words to write."""
     t = re.sub(r"^(?:please|por favor) | (?:please|por favor)$", "", normalize(text))
     return next((name for name, rx in EDITS if re.fullmatch(rx, t)), None)
+
+
+# ---------------------------------------------------------------- fixing what's already there
+_ALL = r"(?:everything|it all|all of it|the (?:whole )?(?:text|field)|tudo|o texto todo|o campo)"
+_OVER = re.compile(rf"(?:no[,.]? |não[,.]? )?(?:start over|start again|(?:começa|comece|começar) (?:de novo|outra vez)|recomeça|recomece|"
+                   rf"(?:replace|change) {_ALL} (?:with|by|to)|(?:substitui|substitua|troca|troque|muda|mude) {_ALL} (?:por|para))\b[\s,.:;…-]*(.*)", re.I | re.S)
+_SWAP = re.compile(r"(?:no[,.]? |não[,.]? )?(?:please |por favor )?(?:change|replace|swap|correct|muda|mude|troca|troque|substitui|substitua|corrige|corrija) (.+)", re.I | re.S)
+_TO = re.compile(r",? (?:to|with|by|into|for|para|por) ", re.I)
+_DROP = re.compile(r"(?:please |por favor )?(?:delete|remove|erase|take out|apaga|apague|remove|remova|tira|tire|elimina|elimine) (.+)", re.I | re.S)
+_LAST = re.compile(r"(?:the )?last word|(?:a )?[úu]ltima palavra", re.I)
+
+
+def _fold(text: str) -> str:
+    """Small letters without accents, one for one, so places in it are places in the text."""
+    return "".join((unicodedata.normalize("NFD", c)[0].lower() or c)[:1] for c in text)
+
+
+def find(what: str, text: str, near: int | None = None):
+    """(start, end) of these words in the text, the ones nearest to the cursor, or None."""
+    for ends in (" \t\n\"'“”", " \t\n.,;:!?\"'“”"):          # "U.S.", then "Lisbon."
+        words = _fold(what.strip(ends)).split()
+        rx = r"\s+".join(map(re.escape, words))
+        hits = [m.span() for m in re.finditer(rf"(?<!\w){rx}(?!\w)", _fold(text))] if words else []
+        if hits:
+            return min(hits, key=lambda s: abs(s[1] - (len(text) if near is None else near)))
+    return None
+
+
+def is_fix(said: str) -> bool:
+    return any(rx.fullmatch(said.strip()) for rx in (_OVER, _SWAP, _DROP))
+
+
+def fix(said: str, text: str, what: str | None = None, near: int | None = None):
+    """"Change Lisbon to Porto", "delete Lisbon", "start over, Ana": (start, end, new words) in the
+    text that's there. (None, None, words) when those words aren't in it, or None when it's no fix.
+    what: the kind of field, so "gmail dot com" is found in an email address."""
+    said = said.strip()
+    if not text.strip():
+        return None
+    m = _OVER.fullmatch(said)
+    if m:
+        return 0, len(text), m[1].strip()
+
+    def at(words):
+        return find(words, text, near) or (find(written(words, what, sure=True, more=True), text, near) if what else None)
+    m = _SWAP.fullmatch(said)
+    if m:
+        cuts = [(m[1][:t.start()], m[1][t.end():].strip()) for t in _TO.finditer(m[1])]
+        for old, new in reversed(cuts):
+            if at(old) and new:
+                return *at(old), new if new[-1:] != "." or new.count(".") > 1 else new[:-1]
+        return (None, None, cuts[0][0].strip()) if cuts else None
+    m = _DROP.fullmatch(said)
+    if m:
+        if _LAST.fullmatch(m[1].strip(" .")):
+            w = re.search(r"\s*\S+\s*$", text)
+            return w.start(), w.end(), ""
+        hit = at(m[1])
+        if not hit:
+            return None, None, m[1].strip(" .")
+        a, b = hit
+        if a and text[a - 1] == " " and (b == len(text) or not text[b].isalnum()):
+            a -= 1                         # don't leave two spaces
+        elif text[b:b + 1] == " ":
+            b += 1
+        return a, b, ""
+    return None
+
+
+# ---------------------------------------------------------------- said to selected text
+_IT = r"(?:it|this|that|the (?:text|selection)|isto|isso|o texto|a sele[cç][aã]o)"
+ON_SELECTION = (("copy", rf"copy(?: {_IT})?|(?:copia|copie|copiar)(?: {_IT})?"),
+                ("cut", rf"cut(?: {_IT})?|(?:corta|corte|cortar)(?: {_IT})?"),
+                ("paste", rf"paste(?: {_IT}| here| over {_IT})?|(?:cola|cole|colar)(?: {_IT}| aqui)?"),
+                ("delete", rf"(?:delete|remove|erase)(?: {_IT})?|(?:apaga|apague|apagar|remove|remova|elimina)(?: {_IT})?"),
+                ("search", rf"(?:search|google|look up|search for)(?: {_IT})?(?: up)?(?: (?:on|in) (?:the web|google))?|(?:pesquisa|pesquise|pesquisar|procura|procure)(?: {_IT})?(?: na (?:web|internet)| no google)?"),
+                ("more", r"(?:more|right click|more options)|(?:mais|botao direito|mais opcoes)"))
+_REPLACE = re.compile(rf"(?:replace|change|muda|mude|troca|troque|substitui|substitua)(?: {_IT})? (?:with|by|to|por|para)\b[\s:]*(.+)", re.I | re.S)
+_HOW = (r"(?:a (?:bit|little) |much |um pouco |muito )?(?:more |less |mais |menos )?(?:shorter|longer|simpler|clearer|nicer|friendlier|better|short|simple|clear|formal|informal|"
+        r"polite|casual|friendly|professional|direct|concise|bold|upper ?case|lower ?case|plural|singular|a (?:bullet )?list|"
+        r"curto|curta|longo|longa|simples|claro|clara|formais|informais|educado|educada|simpatico|simpatica|profissional|direto|direta|"
+        r"maiusculas|minusculas|uma lista)")
+REWRITE = re.compile(rf"(?:please |por favor |can you |podes |pode )?(?:(?:make|turn|put|write) {_IT} (?:in |into |sound )?{_HOW}\b.*"
+                     rf"|(?:torna|torne|poe|ponha|faz|faca|deixa|deixe)(?: {_IT})? (?:em )?{_HOW}\b.*"
+                     rf"|(?:translate|traduz|traduza|traduzir)\b.*"
+                     rf"|(?:rewrite|rephrase|reword|shorten|simplify|summari[sz]e|proofread|expand|reescreve|reescreva|encurta|encurte|simplifica|simplifique|resume|resuma)(?: {_IT})?(?: (?:in|to|into|as|so|for|em|para|num|numa)\b.*)?"
+                     rf"|(?:fix|correct|check|corrige|corrija|corrigir)(?: {_IT}$| (?:the |a |os? |as? )?(?:spelling|grammar|typos?|mistakes?|errors?|punctuation|ortografia|gramatica|erros?|pontuacao))(?: .*)?)")
+
+
+def about_selection(said: str):
+    """What to do with the selected text: ("copy", None), ("replace", words), ("rewrite", request),
+    or ("words", words) when it isn't a command."""
+    t = re.sub(r"^(?:please|por favor) | (?:please|por favor)$", "", normalize(said))
+    for name, rx in ON_SELECTION:
+        if re.fullmatch(rx, t):
+            return name, None
+    m = _REPLACE.fullmatch(said.strip())
+    if m:
+        return "replace", m[1].strip()
+    return ("rewrite", said.strip()) if REWRITE.fullmatch(t) else ("words", said.strip())
+
+
+def in_place_of(new: str, old: str) -> str:
+    """New words for the selected ones: no full stop or capital they didn't have."""
+    new, was = new.strip(), old.strip()
+    if new[-1:] == "." and was[-1:] not in ".!?" and not re.search(r"[.!?]\s", new):
+        new = new[:-1]
+    first = new.split(" ")[0] if new else ""
+    if was[:1].islower() and first[1:].islower() and first != "I":
+        new = new[0].lower() + new[1:]
+    lead, tail = old[:len(old) - len(old.lstrip())], old[len(old.rstrip()):]
+    return lead + new + tail if was else new
