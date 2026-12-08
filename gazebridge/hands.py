@@ -31,6 +31,11 @@ def _d(a, b, ar):
     return math.hypot((a.x - b.x) * ar, a.y - b.y)
 
 
+def _d3(a, b, ar):
+    """With depth, which the camera only guesses: good enough to tell near from far."""
+    return math.hypot((a.x - b.x) * ar, a.y - b.y, (a.z - b.z) * ar)
+
+
 class Hands:
     """MediaPipe hand landmarks -> pen strokes and gesture events. Runs in the camera
     thread, only while writing or when gestures are on."""
@@ -72,6 +77,12 @@ class Hands:
         self.wand = Wand()
         self._wand_until = 0.0
         self._wand_pinch = False
+        self._near_since = None  # since when thumb and index finger touch: a pinch once that lasts
+        self._near_need = 0.0    # how long it has to
+        self._near_void = False  # it was a closing hand: open it before a pinch counts again
+        self._apart_since = None # since when a held pinch looks open
+        self._fist_since = None
+        self._turns = []         # (time, how much of the palm shows, its angle)
         self._thumb_since = None
         self._down_since = None
         self._hand_t = self._thumb_t = self._palm_t = 0.0      # last time: a hand, a thumb, an open hand
@@ -108,6 +119,8 @@ class Hands:
         """The hand was gone: whatever it was starting to do doesn't count any more."""
         self._thumb_since = self._down_since = self._palm_since = self._point_since = None
         self._wand_arm = self._vee_since = self._palm_wand = self._pinch_t = None
+        self._near_since = self._apart_since = self._fist_since = None
+        self._near_void = False
 
     def _end_wand(self, ev):
         if self.wand.down:
@@ -415,6 +428,55 @@ class Hands:
             ev.append(("palm", None))
             self._palm_done = True
 
+    PINCH_S = 0.06            # thumb and finger touch in at least two pictures
+    TURN_S = 0.25             # and longer while the wrist turns: they pass in front of each other
+    APART_S = 0.12            # a drag or a spoken answer survives a picture or two that look open
+
+    @staticmethod
+    def _fist(h, ar, ext) -> bool:
+        """A closed hand, not a pinch: the index finger is curled in next to the middle one. Seen flat
+        and with depth, because a finger pointing at the camera looks short too."""
+        size = _d(h[0], h[9], ar) + 1e-6
+        return not any(ext) and _d(h[8], h[12], ar) < 0.45 * size and \
+            all(d(h[0], h[8], ar) < 0.95 * d(h[0], h[5], ar) for d in (_d, _d3))
+
+    def _turning(self, h, ar, size, now) -> bool:
+        """Is the wrist turning? The last quarter of a second, its second half against its first: one
+        shaky picture isn't a turn."""
+        ax, ay, bx, by = (h[5].x - h[0].x) * ar, h[5].y - h[0].y, (h[17].x - h[0].x) * ar, h[17].y - h[0].y
+        f = self._turns
+        f.append((now, (ax * by - ay * bx) / size ** 2, math.atan2(h[9].y - h[0].y, (h[9].x - h[0].x) * ar)))
+        while now - f[0][0] > 0.25:
+            f.pop(0)
+        n = len(f) // 2
+        if n == 0:
+            return False
+        shows = sum(q[1] for q in f[-n:]) / n - sum(q[1] for q in f[:n]) / n
+        angle = [math.remainder(q[2] - f[-1][2], math.tau) for q in f]
+        return abs(shows) > 0.15 or abs(sum(angle[-n:]) - sum(angle[:n])) / n > 0.15
+
+    def _pinching(self, h, ar, pinch, fist, turning, now) -> bool:
+        """Is the wand's pinch on? Only when it's meant: not a hand closing, a wrist turning, or a
+        thumb far in front of the finger."""
+        if pinch > 0.45:
+            self._near_since, self._near_void = None, False
+            if self._wand_pinch and (self.wand.down or self.wand.talking):
+                self._apart_since = self._apart_since or now
+                return now - self._apart_since < self.APART_S
+            return False
+        self._apart_since = None
+        if self._wand_pinch:
+            return True
+        if self._near_since is None:
+            if pinch >= 0.3 or _d3(h[4], h[8], ar) > 0.7 * _d(h[0], h[9], ar):
+                return False
+            self._near_since, self._near_need = now, self.PINCH_S
+        if fist:
+            self._near_void = True
+        if turning:
+            self._near_need = self.TURN_S
+        return not self._near_void and now - self._near_since >= self._near_need
+
     def _gestures(self, h, ar, pinch, ext, u, v, now):
         """Hand poses (gestures on):
            point (index only)        -> wand: the pointer follows your hand over every screen
@@ -442,6 +504,8 @@ class Hands:
         if now - self._hand_t > 0.3:
             self._forget()
         self._hand_t = now
+        turning, fist = self._turning(h, ar, size, now), self._fist(h, ar, ext)
+        self._fist_since = (self._fist_since or now) if fist else None
         if now - self._palm_t > 0.3:
             self._palm_done = False
         if palm:
@@ -503,11 +567,14 @@ class Hands:
                 return ev
             else:
                 self._thumb_since = self._down_since = None
-                if not self._wand_pinch and pinch < 0.3:
-                    self._wand_pinch = True
-                elif self._wand_pinch and pinch > 0.45:
-                    self._wand_pinch = False
-                r = self.wand.update(wx, wy, self._wand_pinch, now)
+                if self.wand.pending and ((pinch > 0.45 and (thumbs_up or thumbs_down)) or (fist and now - self._fist_since > 0.1)):
+                    self.wand.pending, self._wand_pinch, self._near_void = None, False, True
+                    ev.append(("unpress", None))      # the hand was closing, on its way to another sign
+                    return ev
+                self._wand_pinch = self._pinching(h, ar, pinch, fist, turning, now)
+                if fist and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
+                    return ev                         # the pointer waits where you left it
+                r = self.wand.update(wx, wy, self._wand_pinch, now, self._near_since, self._apart_since)
                 if r == "click":
                     ev.append(("wand_click", self.wand.p))
                 elif r in ("pick", "helper"):
@@ -582,6 +649,7 @@ class Wand:
         self.hist = []
         self.down_at = None
         self.p = None
+        self.sent = None        # where the pointer really is: the last move we sent
         self.f = OneEuro(0.8, 0.004)
         self.src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
         self.last_click = None   # (time, point, count): for double and triple clicks
@@ -603,7 +671,8 @@ class Wand:
             self.dbl = 0.5
 
     def start(self):
-        self.on, self.f = True, OneEuro(0.8, 0.004)
+        self.on, self.f, self.sent = True, OneEuro(0.8, 0.004), None
+        self.hist.clear()
         self.refresh()
 
     def stop(self):
@@ -611,8 +680,11 @@ class Wand:
             self._post(self.Q.kCGEventLeftMouseUp, self.p)
         self.on, self.down, self.pending, self.talking, self.hold_at = False, False, None, False, None
 
-    def _post(self, t, p, count=1):
+    def _post(self, t, p, count=1, push=(0, 0)):
         e = self.Q.CGEventCreateMouseEvent(self.src, t, p, self.Q.kCGMouseButtonLeft)
+        if any(push):
+            self.Q.CGEventSetIntegerValueField(e, self.Q.kCGMouseEventDeltaX, push[0])
+            self.Q.CGEventSetIntegerValueField(e, self.Q.kCGMouseEventDeltaY, push[1])
         if count > 1:
             self.Q.CGEventSetIntegerValueField(e, self.Q.kCGMouseEventClickState, count)
         self.Q.CGEventPost(self.Q.kCGHIDEventTap, e)
@@ -632,18 +704,38 @@ class Wand:
         self.last_click = (now, anchor, count)
         return anchor, count
 
-    def update(self, x, y, pinched, now):
+    def _edge(self, p, want):
+        """Your hand points past the edge of a screen -> (the very edge, how hard it pushes). Like a mouse
+        pushed against it: that is what shows a hidden Dock, or the menu bar over a full-screen app."""
+        from . import macos
+        d = macos.display_at(*p, self.displays)
+        if d is None:
+            return p, (0, 0)
+        p, push = list(p), [0, 0]
+        for i, (a, n) in enumerate((("x", "w"), ("y", "h"))):
+            lo, hi = d[a], d[a] + d[n]
+            for way, end, over in ((-1, lo, lo - want[i]), (1, hi - 0.01, want[i] - hi)):
+                if over > 0 and abs(p[i] - end) < 8:
+                    q = list(p)
+                    q[i] = end + way
+                    if macos.display_at(*q, self.displays) is None:      # no other screen there
+                        p[i], push[i] = end, way * int(min(max(over, 2), 12))
+        return tuple(p), tuple(push)
+
+    def update(self, x, y, pinched, now, since=None, apart=None):
+        """since: when thumb and finger met, apart: when they parted. A pinch is only sure a little later."""
         from . import macos
         u = (x - self.REGION_X[0]) / (self.REGION_X[1] - self.REGION_X[0])
         v = (y - self.REGION_Y[0]) / (self.REGION_Y[1] - self.REGION_Y[0])
         u = (u - 0.5) * (1 + 2 * self.EDGE) + 0.5
         v = (v - 0.5) * (1 + 2 * self.EDGE) + 0.5
-        u, v = self.f((min(max(u, 0), 1), min(max(v, 0), 1)), now)
         bx, by, bw, bh = self.box
-        p = macos.clamp_to_displays(bx + u * bw, by + v * bh, self.displays)
+        want = bx + u * bw, by + v * bh
+        u, v = self.f((min(max(u, 0), 1), min(max(v, 0), 1)), now)
+        p, push = self._edge(macos.clamp_to_displays(bx + u * bw, by + v * bh, self.displays), want)
         Q = self.Q
         self.hist.append((now, p))
-        while len(self.hist) > 2 and now - self.hist[0][0] > 0.3:
+        while len(self.hist) > 2 and now - self.hist[0][0] > 0.6:
             self.hist.pop(0)
         ev = None
         if self.talking:                          # the pointer stays on the field while you speak
@@ -653,13 +745,14 @@ class Wand:
             return "talk_end"
         if pinched and self.pending is None and not self.down:
             # Pinching moves the hand a little: anchor where the pointer was just before.
-            anchor = next((q for t, q in self.hist if now - t <= 0.15), p)
+            since = now if since is None else since
+            anchor = next((q for t, q in self.hist if since - t <= 0.15), p)
             lc = self.last_click
             if lc and now - lc[0] <= self.dbl + 0.35 and abs(anchor[0] - lc[1][0]) + abs(anchor[1] - lc[1][1]) < 60:
                 anchor = lc[1]
-            self.pending, self.hold_at = (now, anchor), None
+            self.pending, self.hold_at = (since, anchor), None
             self._post(Q.kCGEventMouseMoved, anchor)
-            self.p = anchor
+            self.p = self.sent = anchor
             return "press"
         if self.pending is not None:
             t0, anchor = self.pending
@@ -686,14 +779,17 @@ class Wand:
             self._post(Q.kCGEventLeftMouseDown, anchor)   # held long enough: start a drag
             self.pending = None
             self.down, self.down_at = True, now
-            self.p = anchor
+            self.p = self.sent = anchor
             return "drag"
         if not pinched and self.down:
+            if apart is not None:                 # where it was when the fingers parted
+                p = next((q for t, q in self.hist if t >= apart), p)
             self._post(Q.kCGEventLeftMouseUp, p)
-            self.down = False
+            self.down, self.sent = False, p
             ev = "drop"
-        elif self.p is None or abs(p[0] - self.p[0]) + abs(p[1] - self.p[1]) > 1.0:
-            self._post(Q.kCGEventLeftMouseDragged if self.down else Q.kCGEventMouseMoved, p)
+        elif self.sent is None or any(push) or abs(p[0] - self.sent[0]) + abs(p[1] - self.sent[1]) > 1.0:
+            self._post(Q.kCGEventLeftMouseDragged if self.down else Q.kCGEventMouseMoved, p, push=push)
+            self.sent = p
         self.p = p
         return ev
 
