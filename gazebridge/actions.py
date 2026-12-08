@@ -603,8 +603,10 @@ class VoiceController:
             text = " " + text                # not stuck to the last word
         self._typed_in = None
         if not app or not macos.wait_front(app, 1.0) or not macos.paste_items([("text", text)], only_in=app):
+            self.log("not typed: the field's app isn't in front", app)
             return self._not_sent(text, "the text field's app isn't in front")
         self._typed_in = app
+        self.log("typed into", app)          # never the words
         self.st.undo = (0.0, None)           # the app's own undo takes the words out
         self.hud("typed", text=text)
 

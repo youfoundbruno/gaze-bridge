@@ -1130,10 +1130,11 @@ def undo(st: State):
 def press_return(st: State):
     """Thumbs up: on to the next field of a form; Return on its last one, and anywhere else."""
     if VOICE is not None and not VOICE.ready_for_return():
-        return
+        return log("thumbs up: no Return, the words didn't get into the field")
     if st.paused or st.stopped or st.choice is not None:
-        return
+        return log("thumbs up: no Return (paused, off, or a list is open)")
     front = macos.frontmost_app()
+    log("thumbs up in", front)
     if front not in st.composer_bundles and front not in ai.TERMINALS:
         r = AX.call({"cmd": "next_field"}, 3.0)
         if r.get("moved"):
@@ -1147,6 +1148,7 @@ def press_return(st: State):
         if r.get("error") or macos.frontmost_app() != front:      # no telling where Return would go
             return hud(st, "changed")
     macos.key(macos.KEY_RETURN)
+    log("thumbs up: Return pressed")
     hud(st, "done", text="↩︎")
 
 
