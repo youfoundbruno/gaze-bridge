@@ -231,7 +231,7 @@ const L = {
   hold: "hold",
   m_t: "One key: right ⌘", m_s: "Hold it and say one of these, and it's done. In a text field, anything else is written there. Everywhere else it goes to your AI.",
   p_click: "presses the button or link", p_double: "double-clicks", p_down: "scrolls the window", p_up: "scrolls back up",
-  p_focus: "brings the window forward", p_type: "types the rest of the sentence", p_send: "presses Return",
+  p_focus: "brings the window forward", p_type: "types the rest of the sentence", p_send: "presses Return", p_next: "in a form", p_undo: "takes your last words out",
   p_pin: "remembers this for your AI", p_rec: "re-centres on a dot", p_cal: "runs calibration again",
   pe_t: "A few permissions", pe_s: "Click Allow on each one, and macOS asks you.", pe_l: "They're given to the app that started Gaze Bridge:",
   can: "What you can do", can_talk: "Talk to your AI", can_write: "Write by voice", can_see: "Share the screen", can_look: "Look to select", can_hand: "Point to click",
@@ -283,7 +283,7 @@ const L = {
   hold: "manter",
   m_t: "Uma só tecla: ⌘ direito", m_s: "Segure e diga um destes, e fica feito. Num campo de texto, o resto é escrito lá. Fora dele, vai para a sua IA.",
   p_click: "carrega no botão ou link", p_double: "faz duplo clique", p_down: "desloca a janela", p_up: "volta para cima",
-  p_focus: "traz a janela à frente", p_type: "escreve o resto da frase", p_send: "carrega em Enter",
+  p_focus: "traz a janela à frente", p_type: "escreve o resto da frase", p_send: "carrega em Enter", p_next: "num formulário", p_undo: "tira as últimas palavras",
   p_pin: "guarda isto para a sua IA", p_rec: "recentra num ponto", p_cal: "calibra de novo",
   pe_t: "Algumas permissões", pe_s: "Clique em Permitir em cada uma e o macOS pergunta-lhe.", pe_l: "São dadas à app que iniciou o Gaze Bridge:",
   can: "O que pode fazer", can_talk: "Falar com a IA", can_write: "Escrever por voz", can_see: "Mostrar o ecrã", can_look: "Olhar e escolher", can_hand: "Apontar e clicar",
@@ -326,10 +326,10 @@ const send = (m) => { try { webkit.messageHandlers.gb.postMessage(m); } catch (e
 
 const cmdRows = B.lang === "pt"
  ? [["clica · click", t.p_click], ["duplo clique", t.p_double], ["desce · scroll down", t.p_down], ["sobe · scroll up", t.p_up],
-    ["foca · focus", t.p_focus], ["escreve … · type …", t.p_type], ["envia · send", t.p_send], ["marca · pin", t.p_pin],
+    ["foca · focus", t.p_focus], ["escreve … · type …", t.p_type], ["envia · send", t.p_send], ["próximo campo", t.p_next], ["apaga isso", t.p_undo], ["marca · pin", t.p_pin],
     ["recentra · recenter", t.p_rec], ["recalibra", t.p_cal]]
  : [["click · clica", t.p_click], ["double click", t.p_double], ["scroll down · desce", t.p_down], ["scroll up · sobe", t.p_up],
-    ["focus · foca", t.p_focus], ["type … · escreve …", t.p_type], ["send · envia", t.p_send], ["pin · marca", t.p_pin],
+    ["focus · foca", t.p_focus], ["type … · escreve …", t.p_type], ["send · envia", t.p_send], ["next field", t.p_next], ["scratch that", t.p_undo], ["pin · marca", t.p_pin],
     ["recenter · recentra", t.p_rec], ["recalibrate", t.p_cal]];
 
 const permRows = [["microphone", t.pe_mic, t.pe_mic_s], ["accessibility", t.pe_ax, t.pe_ax_s], ["input", t.pe_in, t.pe_in_s],

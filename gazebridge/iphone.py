@@ -59,8 +59,7 @@ def _key(code, cmd=False):
     src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
     for down in (True, False):
         e = Q.CGEventCreateKeyboardEvent(src, code, down)
-        if cmd:
-            Q.CGEventSetFlags(e, Q.kCGEventFlagMaskCommand)
+        Q.CGEventSetFlags(e, Q.kCGEventFlagMaskCommand if cmd and down else 0)
         Q.CGEventPost(Q.kCGHIDEventTap, e)
         time.sleep(0.02)
 

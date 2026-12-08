@@ -54,7 +54,7 @@ def main():
             elif cmd == "focused":
                 info = controls.focused(own_pid)
             elif cmd == "next_field":
-                info = controls.next_field()
+                info = controls.next_field(q.get("send", True))
             else:
                 info = {"error": f"unknown cmd {cmd}"}
         except Exception as e:

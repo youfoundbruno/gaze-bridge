@@ -36,6 +36,40 @@ def _d3(a, b, ar):
     return math.hypot((a.x - b.x) * ar, a.y - b.y, (a.z - b.z) * ar)
 
 
+# what macOS calls the things people hold near a webcam
+HELD = {"beer", "book", "bottle", "bubble_tea", "coffee", "cup", "drink", "drinking_glass", "food", "fork", "jar", "juice", "mug", "pen",
+        "phone", "red_wine", "soda", "sparkling_wine", "spoon", "straw_drinking", "tableware", "tea_drink", "teapot", "thermos", "utensil",
+        "white_wine", "wine", "wine_bottle"}
+
+
+def held_thing(rgb, h) -> str | None:
+    """A cup, bottle, phone… in this hand, as macOS's own image recognition sees it (offline), or None."""
+    import cv2
+    import Vision
+    from Foundation import NSData
+    H, W = rgb.shape[:2]
+    xs, ys = [p.x * W for p in h], [p.y * H for p in h]
+    m = 0.15 * max(max(xs) - min(xs), max(ys) - min(ys))
+    part = rgb[max(0, int(min(ys) - m)):int(max(ys) + m), max(0, int(min(xs) - m)):int(max(xs) + m)]
+    if min(part.shape[:2]) < 24:
+        return None
+    data = cv2.imencode(".jpg", cv2.cvtColor(part, cv2.COLOR_RGB2BGR))[1].tobytes()
+    req = Vision.VNClassifyImageRequest.alloc().init()
+    Vision.VNImageRequestHandler.alloc().initWithData_options_(NSData.dataWithBytes_length_(data, len(data)), None) \
+        .performRequests_error_([req], None)
+    best = max((r for r in req.results() or [] if str(r.identifier()) in HELD), key=lambda r: r.confidence(), default=None)
+    return str(best.identifier()) if best is not None and best.confidence() > 0.4 else None
+
+
+def warm_up():
+    """The first look takes half a second: have it at the start, not when you show your hand."""
+    try:
+        from types import SimpleNamespace as P
+        held_thing(np.zeros((64, 64, 3), np.uint8), (P(x=0.1, y=0.1), P(x=0.9, y=0.9)))
+    except Exception:
+        pass
+
+
 class Hands:
     """MediaPipe hand landmarks -> pen strokes and gesture events. Runs in the camera
     thread, only while writing or when gestures are on."""
@@ -82,6 +116,9 @@ class Hands:
         self._near_void = False  # it was a closing hand: open it before a pinch counts again
         self._apart_since = None # since when a held pinch looks open
         self._fist_since = None
+        self._picture = None     # (the camera's picture, the hand in it)
+        self._used = 0.0         # when the wand last saw a pointing finger or a pinch
+        self.typed = lambda: 0.0 # when you last typed on the keyboard (set by the tracker)
         self._turns = []         # (time, how much of the palm shows, its angle)
         self._thumb_since = None
         self._down_since = None
@@ -215,6 +252,7 @@ class Hands:
                 self._end_wand(ev)
             return ev
         h = res.hand_landmarks[0]
+        self._picture = mp_image, h
         ar = W / H
         size = _d(h[0], h[9], ar) + 1e-6
         pinch = _d(h[4], h[8], ar) / size
@@ -338,6 +376,27 @@ class Hands:
             ev.append(("ask", None if stop else False))
         return True
 
+    def _holding(self) -> bool:
+        """Asked once, just before a sign counts: is there a cup or a phone in that hand?"""
+        try:
+            img, h = self._picture or (None, None)
+            what = held_thing(img.numpy_view(), h) if img is not None else None
+        except Exception as e:
+            self.log("couldn't check what the hand holds:", repr(e))
+            return False
+        if what:
+            self.log("hand sign ignored, holding:", what)
+        return bool(what)
+
+    @staticmethod
+    def _flat(h, ar) -> bool:
+        """Straight fingers, pointing up: an open hand, not one around a cup."""
+        ok = 0
+        for k in (5, 9, 13, 17):
+            way = _d3(h[k], h[k + 1], ar) + _d3(h[k + 1], h[k + 2], ar) + _d3(h[k + 2], h[k + 3], ar)
+            ok += _d3(h[k], h[k + 3], ar) > 0.92 * way and h[k].y - h[k + 3].y > 0.7 * _d(h[k], h[k + 3], ar)
+        return ok >= 3
+
     READ_S = 0.9              # nobody reads a question faster
 
     def _thumb(self, up, now, ev):
@@ -350,13 +409,15 @@ class Hands:
         if up:
             self._down_since, self._thumb_since = None, self._thumb_since or now
             if now - self._thumb_since > 0.6 and not soon and self._thumb_done != "up":
-                ev.append(("enter", None))
                 self._thumb_done = "up"
+                if self.asked is not None or not self._holding():
+                    ev.append(("enter", None))
         else:
             self._thumb_since, self._down_since = None, self._down_since or now
             if now - self._down_since > 0.7 and not soon and self._thumb_done != "down":
-                ev.append(("undo", None))
                 self._thumb_done = "down"
+                if self.asked is not None or not self._holding():
+                    ev.append(("undo", None))
 
     FLICK_V = 1.3             # camera widths per second
 
@@ -385,7 +446,7 @@ class Hands:
 
     SWEEP_V, SWEEP_D = 5.5, 1.8       # hand lengths per second, and in all: the same near or far
 
-    def _motion(self, x, y, size, ext, now):
+    def _motion(self, x, y, size, ext, flat, now):
         """Follows the open hand -> (still, swept): still if it isn't moving, swept is -1 or 1
         when it was held open, then swiped to the left or right. Moving blurs the fingers, so
         half of the pictures are enough. The way back to the middle doesn't count."""
@@ -404,7 +465,7 @@ class Hands:
         vx, vy = (x - last[0][1]) / dt / size, (y - last[0][2]) / dt / size
         still = math.hypot(vx, vy) < 1.5
         rest = [q for q in f if now - q[0] <= 0.25]
-        if still and all(ext) and not (self.suspect or self.touching) and now > self._swipe_block and now - rest[0][0] > 0.17 \
+        if still and all(ext) and flat and not (self.suspect or self.touching) and now > self._swipe_block and now - rest[0][0] > 0.17 \
                 and max(max(q[i] for q in rest) - min(q[i] for q in rest) for i in (1, 2)) < max(0.2 * size, 0.014):
             self._sweep_rest = now                 # really at rest: waving only turns around
         if self._sweep_rest is None or now - self._sweep_rest > 0.6 or abs(vx) < self.SWEEP_V or abs(vx) < 2 * abs(vy):
@@ -425,11 +486,14 @@ class Hands:
             return
         self._palm_since = self._palm_since or now
         if now - self._palm_since > 1.0 and not self._palm_done:
-            ev.append(("palm", None))
             self._palm_done = True
+            if not self._holding():
+                ev.append(("palm", None))
 
     PINCH_S = 0.06            # thumb and finger touch in at least two pictures
     TURN_S = 0.25             # and longer while the wrist turns: they pass in front of each other
+    REST_S = 2.5              # neither pointing nor pinching for this long: the wand is put down
+    TYPING_S = 0.8            # hands on the keyboard make all kinds of signs
     APART_S = 0.12            # a drag or a spoken answer survives a picture or two that look open
 
     @staticmethod
@@ -514,11 +578,18 @@ class Hands:
         # a question may be answered from far away, but never by a chin resting on a fist
         thumb = (thumbs_up or thumbs_down) and not self.touching and (self.asked is not None or not self.suspect)
 
-        still, swept = self._motion((1 - h[9].x) * ar, h[9].y, size, ext, now)
-        stop = palm and still and h[12].y < h[0].y - size
+        flat = all(ext) and self._flat(h, ar)
+        still, swept = self._motion((1 - h[9].x) * ar, h[9].y, size, ext, flat, now)
+        thumb = thumb and (still or self._thumb_since is not None or self._down_since is not None)      # not a mug on its way
+        stop = palm and flat and still and h[12].y < h[0].y - size
 
         if self.palm_only:
             self._palm(stop, now, ev)
+            return ev
+        if now - self.typed() < self.TYPING_S and self.asked is None and not (self.asking or self.wand.down or self.wand.talking):
+            self._forget()
+            if self.wand.on:
+                self._end_wand(ev)
             return ev
 
         # ---- call sign: talk to your AI. The wand stays where it is, so what it points at is meant
@@ -559,6 +630,13 @@ class Hands:
             self._vee_since = None
         if self.wand.on:
             self._wand_until = now + 1.5
+            # a finger pointing at the camera looks curled, so its depth counts as well
+            if index or _d3(h[0], h[8], ar) > 1.12 * _d3(h[0], h[6], ar) or pinch < 0.45 and not fist \
+                    or thumb or self.wand.down or self.wand.talking or self.wand.pending or ev:
+                self._used = now
+            elif now - self._used > self.REST_S:
+                self._end_wand(ev)
+                return ev
             self._palm_wand = (self._palm_wand or now) if (palm or (self.far and not self.wand.down)) and not self.wand.talking else None
             if self._palm_wand and now - self._palm_wand > 0.5:      # a pinch may end in an open hand too
                 self._end_wand(ev)
@@ -638,6 +716,7 @@ class Wand:
     REGION_X = (0.12, 0.88)
     REGION_Y = (0.10, 0.60)   # the bottom of the screens without lowering your hand to the desk
     EDGE = 0.06               # overshoot, so every edge (Dock, menu bar) is reached before the band ends
+    SMOOTH = (0.6, 1.0)   # steady when still, quick when the hand moves (in parts of the desktop, not pixels)
     HOLD_S = 1.0          # pinch shorter than this = click; longer = press and drag
 
     def __init__(self):
@@ -650,7 +729,7 @@ class Wand:
         self.down_at = None
         self.p = None
         self.sent = None        # where the pointer really is: the last move we sent
-        self.f = OneEuro(0.8, 0.004)
+        self.f = OneEuro(*self.SMOOTH)
         self.src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
         self.last_click = None   # (time, point, count): for double and triple clicks
         self.hold_at = None      # (pinched point, click it first, a pinch opens a helper), when it's on a control (set by the tracker)
@@ -671,7 +750,7 @@ class Wand:
             self.dbl = 0.5
 
     def start(self):
-        self.on, self.f, self.sent = True, OneEuro(0.8, 0.004), None
+        self.on, self.f, self.sent = True, OneEuro(*self.SMOOTH), None
         self.hist.clear()
         self.refresh()
 

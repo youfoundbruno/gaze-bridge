@@ -147,6 +147,30 @@ These commands are done on the spot, about what you look at or point at:
 | "pin this" | "marca isto" | remembers it for [AI tools you connect](#let-ai-tools-see-what-you-look-at-mcp) |
 | "recenter", "quick calibration", "recalibrate" | "recentrar", "calibração rápida", "recalibrar" | |
 
+### Say it your way
+
+In a text field, with right ⌘ or by pinching it and holding:
+
+| the field | you say | it writes |
+|---|---|---|
+| **Email, username** | "ana dot silva at example dot com", "ana ponto silva arroba exemplo ponto pt" | ana.silva@example.com, ana.silva@exemplo.pt |
+| | in pieces: "ana", "at", "gmail", "dot com" | ana, @, gmail, .com |
+| | spelled: "B R U N O at gmail dot com" | bruno@gmail.com |
+| **Web address** | "example dot com slash about" | https://example.com/about |
+| **Phone** | "plus 351, nine one two, double three…" | +351 91233… |
+| **Postcode, code, card, tax number** | "1000 dash 205", "four two nine one" | 1000-205, 4291 |
+| **Price, amount, age** | "twelve point five euros" | 12.5 |
+
+It goes by the field's type, label, example text or name on the page.
+
+| English | Português | |
+|---|---|---|
+| "next field" | "próximo campo" | like 👍, but never sends |
+| "scratch that", "delete that" | "apaga isso" | undoes the last words |
+| "clear the field" | "limpa o campo" | one-line fields only |
+| "new line", "new paragraph" | "nova linha", "novo parágrafo" | in longer texts |
+| "select all", "copy that", "paste here" | "seleciona tudo", "copia isso", "cola aqui" | |
+
 With the camera off, only "click", "double click", "scroll up", "scroll down" and "focus" work outside a text field.
 
 ### Speech to text
@@ -180,9 +204,9 @@ It's on from the first start.
   - a **colour** (Chrome): "dark green";
   - a **list with several choices**: "ham and onion". Naming ones that are all ticked already unticks them;
   - a **file** button opens the file window and searches it for the name you say;
-  - **email, phone and web address** fields write it properly: "ana at example dot com" becomes ana@example.com;
+  - **email, username, phone, web address, code and price** fields write it properly. See [Say it your way](#say-it-your-way);
   - move your hand while holding to drag instead;
-- **pinch a list or menu** (no hold) for the same big numbered options, and pinch the one you want. Pinch outside to close it;
+- **pinch a list or menu** (no hold) for the same big numbered options, and pinch the one you want. Pinch outside to close it (outside a calendar or number pad, that pinch also clicks what's there);
 - **pinch a date, time, number, colour or small slider** for a helper made for the hand: a big calendar (pinch its title to jump years), a clock, a number pad, colour swatches or slider steps. Wide sliders, such as a video's, still take a plain click. Safari and apps open their own colour panel;
 - a quick **pinch** without the wand clicks the element your eyes selected;
 - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
@@ -192,7 +216,7 @@ It's on from the first start.
 - a **thumbs up** 👍 says yes to a question on screen. Otherwise it goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
 - a **thumbs down** 👎 held for a moment says no to a question on screen. Otherwise it undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
 - an **open hand** held up, then **swiped left or right**, changes desktop (Space), in the same direction as on your trackpad: to the left brings the desktop on the right. With no desktop on that side, it says so.
-- Each sign counts once: lower your hand before you repeat it. A hand resting on your face doesn't count, and neither does one more than about 2 m away, except for a 👍 or 👎 that answers a question on screen.
+- Each sign counts once: lower your hand before you repeat it. A hand resting on your face doesn't count, nor one holding a cup, bottle or phone (macOS checks the picture, on your Mac). A closing hand or a turning wrist isn't a pinch, and while you type nothing counts. A hand more than about 2 m away only counts for a 👍 or 👎 that answers a question on screen. The wand is put down after 2.5 s without pointing.
 - **Hand guide:** while gestures are on, a small card in the top-right corner shows what the camera sees. The blue box is the area where your hand reaches every corner of your screens; the dot is your hand. It shows the pose it reads (Wand, Pinch, Palm…) and a tip when tracking struggles, for example "Move a little closer".
 - **Hand Signs with only Eye Control on** (menu → Hand Signs, on by default): 🤙 talks to your AI about what you're looking at, and 👍 or 👎 answers a question on screen: a quick calibration, or what your AI wants to click or type. ✋ held still for a second pauses tracking, and resumes it. Nothing else your hand does counts, and a thumb doesn't press Return.
 

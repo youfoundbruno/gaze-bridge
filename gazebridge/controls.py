@@ -25,7 +25,20 @@ DATES = {"AXDateField", "AXTimeField", "AXDateTimeArea"}
 PARTS = (("ampm", r"am ?/ ?pm|a\.?m\.?/p"), ("minute", r"minut"), ("second", r"second|segundo|sekund"), ("hour", r"hour|hora|heure|stunde|ore\b"),
          ("week", r"week|semana|semaine|woche|settimana"), ("day", r"\bday|\bdia|\bd[ií]a|\bjour|\btag\b|giorno"),
          ("month", r"month|m[eê]s\b|mois|monat|mese"), ("year", r"year|\bano|a[nñ]o|ann[eé]e|jahr|anno"))
-TYPES = (("email", r"e-?mail|correio eletr"), ("tel", r"phone|telef|telem|\btel\b|mobile"), ("url", r"\burl\b|web ?site|\bsite\b|web address"))
+# what a text field wants: from its input type, label, placeholder or id. The first one counts
+TYPES = (("email", r"e-?mail|correio eletr|\S@\S+\.\w"),
+         ("tel", r"phone|telef|telem|\btel\b|mobile|\bcelular|whatsapp"),
+         ("url", r"\burl\b|web ?site|\bsite\b|web address|https?://|\bwww\."),
+         ("user", r"user ?name|\bhandle\b|nickname|nome de utilizador|nome de usu[aá]rio|\butilizador\b"),
+         ("code", r"post(al)? ?code|\bzip\b|c[oó]digo|\bcep\b|verification|one.time|\botp\b|\biban\b|\bnif\b|\bcpf\b|vat (number|id)|"
+                  r"tax (number|id)|card number|n[uú]mero d[eo] cart|\bcv[vc]\b|coupon|voucher|promo code|\bcode\b|reference number|order number"),
+         ("amount", r"\bamount\b|\bprice\b|quantity|\bqty\b|\bage\b|\bidade\b|pre[cç]o|\bvalor\b|quantidade|quantia|montante"))
+# "Email subject" and "Search email" take ordinary words
+WORDY = re.compile(r"subject|message|\bbody\b|search|\bname\b|title|descri|comment|notes?\b|assunto|mensagem|pesquis|procur|\bnome\b(?! de u)|"
+                   r"t[ií]tulo|coment|nota", re.I)
+SURE = re.compile(r"\W*(?:(?:your|work|business|the|enter|confirm|repeat|new|o seu|o teu|seu|teu|confirmar?|repetir|novo)\s+)*"
+                  r"(?:e-?mail|correio eletr[oó]nico|endere[cç]o de e-?mail|user ?name|nome de utilizador|nome de usu[aá]rio|url|web ?site)"
+                  r"(?: address| or (?:phone|user ?name).*| ou (?:telem|telef|nome de u).*)?\W*(?:required|obrigat[oó]rio)?\W*", re.I)
 NO_FILE = re.compile(r"no files? (chosen|selected)|nenhum (ficheiro|arquivo) |: [^:]+\.\w{2,5}$", re.I)
 MENU_LEVEL = 101                       # the window level of every open menu
 _held = None                           # (number, element, kind)
@@ -257,6 +270,18 @@ def _when(el) -> dict:
                 "%04d-%02d-%02d" % (n["year"], n["month"], n.get("day", 1)) if kind != "month" else "%04d-%02d" % (n["year"], n["month"]))
 
 
+def _wants(el, name) -> dict:
+    """What a one-line field wants. sure: it can't be ordinary words."""
+    by_type = _text(_attr(el, "AXRoleDescription")) or ""          # "email field": the page says so itself
+    for hint in (by_type, name, _text(_attr(el, "AXPlaceholderValue"), 80) or "", re.sub(r"[-_]", " ", _text(_attr(el, "AXDOMIdentifier"), 60) or "")):
+        if hint is not by_type and WORDY.search(re.sub(r"(?i)user ?name", "", hint)):
+            break
+        t = next((t for t, r in TYPES if re.search(r, hint, re.I)), None)
+        if t:
+            return dict(type=t, sure=hint is by_type or bool(SURE.fullmatch(hint)))
+    return dict(type=None)
+
+
 def _describe(el) -> dict:
     global _held
     arrow = el is not None and _text(_attr(el, "AXSubrole")) in ("AXIncrementArrow", "AXDecrementArrow")
@@ -310,8 +335,7 @@ def _describe(el) -> dict:
     elif kind == "text" and role == "AXTextField" and any(_role(k) == "AXIncrementor" for k in _attr(el, "AXChildren") or []):
         kind = "number"                    # Safari
     elif kind == "text":
-        hint = f"{_text(_attr(el, 'AXRoleDescription')) or ''} {out['name']}"
-        out["type"] = next((t for t, r in TYPES if re.search(r, hint, re.I)), None) if role == "AXTextField" else None
+        out.update(_wants(el, out["name"]) if role in ("AXTextField", "AXComboBox") else dict(type=None))
         out["one_line"] = role != "AXTextArea"
     if kind == "number":
         lo, hi = _num(_attr(el, "AXMinValue")), _num(_attr(el, "AXMaxValue"))
@@ -815,9 +839,9 @@ EDGES = {"AXWebArea", "AXWindow", "AXSheet", "AXApplication"}
 NEAR = 320                             # pt: a field further down than this is another part of the page
 
 
-def next_field() -> dict:
+def next_field(send=True) -> dict:
     """Move on in a form: {moved: frame, name} to the next field, {last: True} on the last one
-    ({pressed: name} when its button was pressed), or {} when this isn't a form."""
+    ({pressed: name} when its button was pressed, never without send), or {} when this isn't a form."""
     global _moved_to
     pid = _front()
     el = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedUIElement") if pid else None
@@ -863,7 +887,7 @@ def next_field() -> dict:
         return {}                      # a field on its own
     if role in ("AXTextField", "AXComboBox"):
         return dict(last=True)         # Return submits
-    for b in buttons:                  # Return would only add a line here: use the form's own button
+    for b in buttons if send else ():  # Return would only add a line here: use the form's own button
         g = _frame(b)
         if g and f and -4 <= g[1] - f[1] <= f[3] + NEAR and SUBMIT.match(_name(b) or "") and _attr(b, "AXEnabled") is not False:
             return dict(last=True, pressed=_name(b)) if AXUIElementPerformAction(b, "AXPress") in PRESSED else dict(last=True, stuck=True)

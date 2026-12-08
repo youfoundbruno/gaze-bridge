@@ -31,8 +31,12 @@ _ASK = re.compile(r"^(?:(?:please|por favor|choose|pick|select|escolhe|escolher|
 _NUMBER = re.compile(r"^(?:number|numero|option|opcao) ")
 
 
-def _digits(t: str) -> str:
-    """"twenty five" / "vinte e cinco" -> "25"."""
+def _plain(t: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", t) if not unicodedata.combining(c))
+
+
+def _digits(t: str, zeros=False) -> str:
+    """"twenty five" / "vinte e cinco" -> "25". zeros: "0958" stays 0958, as in a phone number."""
     out = []
     for w in t.split():
         n = int(w) if w.isascii() and w.isdigit() else _WORDS.get(w)
@@ -43,7 +47,7 @@ def _digits(t: str) -> str:
                 out.pop()
             out[-1] = str(int(out[-1]) + n)
         else:
-            out.append(w if n is None else str(n))
+            out.append(w if n is None or zeros and w.isdigit() else str(n))
     return " ".join(out)
 
 
@@ -335,30 +339,97 @@ def colour(text: str) -> str | None:
 
 
 # ---------------------------------------------------------------- text of a certain kind
-_SIGNS = ((r"arroba|at sign|at", "@"), (r"dot|ponto|period", "."), (r"underscore|underline", "_"),
-          (r"dash|hyphen|hifen|hífen|traço|traco", "-"), (r"slash|barra", "/"), (r"plus|mais", "+"))
+_SIGNS = ((r"arroba|at sign|at symbol|sinal de arroba", "@"), (r"underscore|under score|underline|traço baixo|traco baixo|sublinhado", "_"),
+          (r"dot|ponto|period|full stop|point", "."), (r"dash|hyphen|hifen|hífen|traço|traco|minus", "-"),
+          (r"forward slash|slash|barra", "/"), (r"plus|mais", "+"))
+_MAIL = r"g ?mail|hot ?mail|outlook|i ?cloud|yahoo|live|proton|sapo|me\.com"
+_ENDS = r"com|org|net|edu|gov|info|io|app|dev|ai|me|tv|eu|pt|uk|co|br|es|fr|de|it|nl|us|ca"
 
 
-def written(text: str, what: str | None, one_line=True) -> str:
+def _letters(t: str) -> str:
+    """Spelled out: "b-r-u-n-o", "B. R. U.", "b as in bravo" -> the letters together."""
+    t = re.sub(r"(?i)\b([a-z]) (?:as in|like|de|como em) [^\W\d]{2,}", r"\1", t)
+    return re.sub(r"(?i)(?<![\w])(?:[^\W_][\s,.-]+){2,}[^\W_](?![\w])", lambda m: re.sub(r"[\s,.-]+", "", m[0]), t)
+
+
+def _signs(t: str, what: str) -> str:
+    """"ana dot silva at example dot com" -> "ana.silva@example.com": no spaces, no accents."""
+    t = " " + re.sub(r"[,;!?]", " ", _letters(t.lower())).strip().rstrip(".") + " "
+    for words, sign in _SIGNS:
+        if what == "url" and sign in "@+":
+            continue
+        t = re.sub(rf"\s(?:{words})(?=[\s.])", f" {sign} ", t)
+    if what in ("email", "user") and "@" not in t:
+        cut = [m.start() for m in re.finditer(r"\sat(?=\s)", t)]     # the last "at": "look at me at gmail dot com"
+        t = t[:cut[-1]] + " @ " + t[cut[-1] + 3:] if cut else re.sub(rf"\s(?:add|ad|et|hat)\s(?={_MAIL})", " @ ", t)
+    return re.sub(r"\.{2,}", ".", re.sub(r"\s+", "", _plain(t)))
+
+
+def _phone(t: str) -> str | None:
+    t = re.sub(r"\b(?:plus|mais)\b", "+", re.sub(r"[,.;-]", " ", _plain(t.lower())))
+    t = re.sub(r"\b(?:oh|o)\b", "0", re.sub(r"\bmeia\b", "6", t))
+    t = re.sub(r"\b(double|triple)\s+(\w+)", lambda m: " ".join([m[2]] * (2 if m[1] == "double" else 3)), t)
+    t = re.sub(r"\+\s+", "+", _digits(t, zeros=True))
+    return re.sub(r"(?<=\b\d) (?=\d\b)", "", t) if re.fullmatch(r"[+\d\s()]+", t) and sum(c.isdigit() for c in t) >= 3 else None
+
+
+def written(text: str, what: str | None, one_line=True, sure=False, more=False) -> str:
     """Dictated text the way its field wants it: "ana at example dot com" in an email field
-    becomes ana@example.com. Left as it was said when it doesn't fit."""
+    becomes ana@example.com. Left as it was said when it doesn't fit.
+    sure: the field takes nothing else, so a piece of it counts too ("dot com"). more: it has text already."""
     short = text.strip()
     if one_line and re.fullmatch(r"[^.!?]+\.", short) and len(short.split()) <= 6:
         short = short[:-1]                 # a name or a city, not a sentence
-    if what in ("email", "url"):
-        t = " " + short.lower().rstrip(".") + " "
-        for words, sign in _SIGNS:
-            if what == "url" and sign in "@+":
-                continue
-            t = re.sub(rf"\s(?:{words})(?=\s)", f" {sign} ", t)
-        t = re.sub(r"\s+", "", t)
-        if what == "email" and re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", t):
+    if what in ("email", "url", "user"):
+        t = _signs(short, what)
+        if what != "url" and re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", t):
             return t
+        if what == "email" and _phone(short):              # "Email or phone"
+            return _phone(short)
         if what == "url" and re.fullmatch(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?:/\S*)?", t):
-            return t if t.startswith("http") else "https://" + t
+            return t if more or t.startswith("http") else "https://" + t
+        if sure and len(short.split()) <= 12 and (what != "url" or re.search(r"[./_-]", t)):
+            return t
     if what == "tel":
-        t = _digits(re.sub(r"\b(?:plus|mais)\b", "+", re.sub(r"[,.;-]", " ", short.lower())))
-        t = re.sub(r"\+\s+", "+", t)
-        if re.fullmatch(r"[+\d\s()]+", t) and sum(ch.isdigit() for ch in t) >= 3:
-            return re.sub(r"(?<=\b\d) (?=\d\b)", "", t)
-    return short
+        t = _phone(short)
+        if t:
+            return t
+        t = re.sub(r"\s", "", _digits(normalize(short), zeros=True))
+        if more and t.isdigit():
+            return t                       # the last digit or two
+    if what == "code":
+        t = re.sub(r"\s+(?:dash|hyphen|hifen|traco|minus)\s+", "-", re.sub(r"[,.;]", " ", _plain(short.lower())))
+        t = " ".join("-".join(_digits(p, zeros=True) for p in w.split("-")) for w in re.sub(r"\b(?:oh)\b", "0", t).split())
+        t = _digits(t, zeros=True)
+        if re.fullmatch(r"[\d\s-]+", t) or re.fullmatch(r"(?:(?:[a-z]|\d+)[\s-]*)+", t) and re.search(r"\b[a-z]\b", t):
+            return re.sub(r"\s+", "", t).upper()
+    if what == "amount":
+        t = re.sub(r"\s*(?:€|\$|£|%|\b(?:euros?|dollars?|pounds?|percent|por cento|reais|anos?|years?(?: old)?)\b)\s*", " ", _plain(short.lower())).strip()
+        t = re.sub(r"(\w)\s+(?:point|dot|ponto)\s+(?=\w)", r"\1 . ", re.sub(r"(\w)\s+(?:comma|virgula)\s+(?=\w)", r"\1 , ", t))
+        t = re.sub(r"\s*([.,])\s*", r"\1", _digits(t, zeros=True))
+        if re.fullmatch(r"\d+(?:[.,]\d+)*", t):
+            return t
+    # anywhere else, only what can't mean anything else
+    t = re.sub(rf"(?i)(?<=\w) (?:dot|ponto) ({_ENDS})\b(?! \w)", lambda m: "." + m[1].lower(), short)
+    t = re.sub(r"(?i)([\w.+-]+) (?:arroba|at sign|at symbol) ([\w-]+(?:\.[\w-]+)+)", lambda m: f"{m[1]}@{m[2]}".lower(), t)
+    if one_line and re.fullmatch(r"(?i)(?:spell |soletra )?(?:[^\W\d_][\s,.-]+){3,}[^\W\d_]\.?", t):
+        return _letters(re.sub(r"(?i)^(?:spell|soletra) ", "", t)).rstrip(".").capitalize()
+    return t
+
+
+# ---------------------------------------------------------------- said in a text field
+_THAT = r"(?: (?:that|this|it|isso|isto))"
+EDITS = (("next_field", r"(?:go to (?:the )?)?next field|(?:vai para o |ir para o )?(?:proximo campo|campo seguinte|seguinte campo)"),
+         ("clear", r"(?:clear|empty|erase)(?: the| this)? field|clear (?:that|this|it)|(?:limpa|apaga)r? (?:o |este )?campo|limpa (?:isto|isso|tudo)"),
+         ("scratch", rf"(?:scratch|delete|undo|erase){_THAT}|(?:apaga|desfaz){_THAT}"),
+         ("line", r"new line|next line|nova linha|linha nova"),
+         ("paragraph", r"new paragraph|novo paragrafo"),
+         ("select_all", r"select (?:all|everything)|seleciona(?:r)? tudo"),
+         ("copy", rf"copy(?: all)?{_THAT}|copia{_THAT}"),
+         ("paste", rf"paste (?:here|it|that|this)|cola (?:aqui|isso|isto)"))
+
+
+def edit(text: str) -> str | None:
+    """"Next field", "clear the field", "scratch that": something to do, not words to write."""
+    t = re.sub(r"^(?:please|por favor) | (?:please|por favor)$", "", normalize(text))
+    return next((name for name, rx in EDITS if re.fullmatch(rx, t)), None)

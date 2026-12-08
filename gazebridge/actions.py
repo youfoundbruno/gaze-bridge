@@ -292,7 +292,8 @@ class VoiceController:
             if mode == "claude":
                 self._send(text, lang)
             elif mode == "dictate":
-                self._dictate(text)
+                if (self.control or {}).get("practice") or not self._edit(text, self.control or {}):
+                    self._dictate(text)
             elif mode == "choose":
                 self._choose(text)
             elif mode == "mouse":
@@ -546,6 +547,8 @@ class VoiceController:
             self.control = c
             self._dictate(text)
             return True
+        if action is None and self._edit(text, c):
+            return True
         now = self.ax.call({"cmd": "focused"})
         if now.get("kind") == "secret":
             self.hud("no_password")
@@ -576,6 +579,42 @@ class VoiceController:
             return self._run_command(text)
         self._send(text, lang)
 
+    def _edit(self, text, c) -> bool:
+        """"Next field", "clear the field", "scratch that"… said in a text field. False if it's
+        words to write."""
+        what = spoken.edit(text)
+        if what is None or (what in ("line", "paragraph") and c.get("one_line")):
+            return False
+        self._typed_in = None                # nothing for a thumbs up to send
+        now = self.ax.call({"cmd": "focused"})
+        if now.get("kind") != "text" or now.get("pid") != c.get("pid"):      # you left it, or it's a password
+            self.hud("no_password" if now.get("kind") == "secret" else "changed")
+            return True
+        ok, shown = True, text.strip(" .")
+        if what == "next_field":
+            r = self.ax.call({"cmd": "next_field", "send": False}, 3.0)
+            if r.get("moved"):
+                self.st.ui_queue.put(("field", dict(kind="next", frame=r["moved"])))
+                self.hud("next_field", text=r.get("name") or "")
+            else:
+                self.hud("last_field" if r.get("last") else "changed")
+            return True
+        if what in ("line", "paragraph"):
+            ok = macos.paste_items([("text", "\n" if what == "line" else "\n\n")], only_in=now.get("bundle_id"))
+        elif what == "clear" and not now.get("one_line"):
+            ok = False                       # never a whole document
+        elif what == "scratch":
+            ok = bool(self.ax.call({"cmd": "undo", "ours": False}, 8.0).get("done"))
+        else:
+            for keys in {"clear": ("a", "delete"), "select_all": ("a",), "copy": ("a", "c") if re.search(r"(?i)\ball\b", text) else ("c",),
+                         "paste": ("v",)}[what]:
+                macos.shortcut(keys)
+                time.sleep(0.08)
+        if not ok:
+            sound("Basso")
+        self.hud("done" if ok else "not_understood", text=shown)
+        return True
+
     def _dictate(self, text, c=None):
         """Write what was said into the text field the wand is holding, or the one given.
         Never presses Return."""
@@ -587,7 +626,7 @@ class VoiceController:
         snap["ready"].wait(3)
         app = c["bundle_id"] if c else (snap.get("info") or {}).get("bundle_id")
         c = c or self.control or {}
-        text = spoken.written(ai.plain(text), c.get("type"), c.get("one_line", False)) if c.get("kind") == "text" else ai.plain(text)
+        text = spoken.written(ai.plain(text), c.get("type"), c.get("one_line", False), c.get("sure", False), bool(c.get("before"))) if c.get("kind") == "text" else ai.plain(text)
         if c.get("before", "").strip() and c["before"] not in "([{<\"'“‘«/\\@#_-" and text[:1].isalnum() and not c.get("type"):
             text = " " + text                # not stuck to the last word
         self._typed_in = None
@@ -602,6 +641,9 @@ class VoiceController:
         ch = self.st.choice if mode in ("choose", "command") else None
         if ch and not ch.get("picker"):
             return [o["name"] for o in ch["options"][:40]]
+        c = self.control if mode == "dictate" else self.snapshot.get("field") if mode in ("command", "mouse") else None
+        if c and c.get("type") == "email":
+            return ["@gmail.com", "@hotmail.com", "@outlook.com", "@icloud.com", "dot", "ponto", "arroba"]
         return SAID if mode in ("command", "mouse") and not self.snapshot.get("field") else []
 
     def _choose(self, text):

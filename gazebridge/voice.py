@@ -171,6 +171,7 @@ class Hotkeys:
         self.active = None      # mode while recording
         self.timer = None
         self.tap = None         # set once it listens
+        self.typed = 0.0        # when a key was last pressed on a real keyboard
         self.click_cancels = lambda mode: False
 
     def start(self) -> bool:
@@ -210,6 +211,8 @@ class Hotkeys:
             return event
         code = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
         if etype == Quartz.kCGEventKeyDown:
+            if not Quartz.CGEventGetIntegerValueField(event, Quartz.kCGEventSourceUnixProcessID):      # not our own ⌘V
+                self.typed = time.time()
             if self.down and not self.active:
                 self._cancel_pending()
             elif self.active:

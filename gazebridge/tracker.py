@@ -2399,6 +2399,8 @@ class UI:
                     if ch is not None and i != "more":
                         threading.Thread(target=close_choice if i is None else choose_option,
                                          args=(st, ch) if i is None else (st, ch, i), daemon=True).start()
+                        if i is None and ch.get("picker") and not self.choices.over(*arg):
+                            macos.click(*arg)          # next to our calendar or number pad: you meant what's there
                 elif kind == "menu":
                     self._do_cmd(arg)
                 elif kind == "speech":
@@ -2850,6 +2852,8 @@ def voice_keys(st, args, voice):
             VOICE.cancel(m)
 
     keys = voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log, on_tap=on_tap)
+    if HANDS is not None:
+        HANDS.typed = lambda: keys.typed
     keys.click_cancels = lambda m: m == "command" and not st.wand_on()      # ⌘-clicking things, not talking
     return keys
 
@@ -2989,8 +2993,9 @@ def main():
     from . import voice
     if args.hands:
         try:
-            from .hands import Hands
+            from .hands import Hands, warm_up
             HANDS = Hands(log)
+            threading.Thread(target=warm_up, daemon=True).start()
             HANDS.gestures = args.gestures
             WRITER = Writer(st)
         except Exception as e:

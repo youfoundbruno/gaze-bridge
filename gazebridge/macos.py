@@ -559,12 +559,26 @@ def key(keycode: int, cmd=False, shift=False):
     flags = (Q.kCGEventFlagMaskCommand if cmd else 0) | (Q.kCGEventFlagMaskShift if shift else 0)
     for down in (True, False):
         ev = Q.CGEventCreateKeyboardEvent(None, keycode, down)
-        Q.CGEventSetFlags(ev, flags)
+        # let go of ⌘ too: macOS remembers it, and the wand's next click would be a ⌘-click,
+        # which doesn't bring a window to the front
+        Q.CGEventSetFlags(ev, flags if down else 0)
         Q.CGEventPost(Q.kCGHIDEventTap, ev)
         time.sleep(0.01)
 
 
 KEY_V, KEY_RETURN = 9, 36
+
+
+def shortcut(what: str):
+    """"a", "c" or "v" with ⌘, or "delete". By the letter: on a French keyboard, ⌘A is another key."""
+    if what == "delete":
+        return key(51)
+    from AppKit import NSEvent
+    for code in ({"a": 0, "c": 8, "v": 9}[what], *range(51)):
+        e = Quartz.CGEventCreateKeyboardEvent(None, code, True)
+        Quartz.CGEventSetFlags(e, 0)
+        if str(NSEvent.eventWithCGEvent_(e).charactersIgnoringModifiers() or "").lower() == what:
+            return key(code, cmd=True)
 
 
 def wait_front(bundle_id: str, timeout=1.5) -> bool:
@@ -699,5 +713,5 @@ def switch_desktop(right: bool):
     src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
     for down in (True, False):
         e = Quartz.CGEventCreateKeyboardEvent(src, code, down)
-        Quartz.CGEventSetFlags(e, flags)
+        Quartz.CGEventSetFlags(e, flags if down else 0)      # or the next click is a Control-click
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)

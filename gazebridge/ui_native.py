@@ -853,6 +853,10 @@ class ChoicePanel:
             self.light.setFrame_(((c[1][0] + 2, c[1][1] + 2), (c[1][2] - 4, c[1][3] - 4)))
         Q.CATransaction.commit()
 
+    def over(self, px, py):
+        x, y, w, h = self.frame
+        return self.visible and x <= px <= x + w and y <= py <= y + h
+
     def hit(self, px, py):
         """The option at a point, None outside; "more" turns the page."""
         if not self.visible:
