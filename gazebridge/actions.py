@@ -338,7 +338,8 @@ class VoiceController:
                     c = dict(kind="text", frame=f, practice=True) if f else {}
                 if c.get("blind"):          # the app won't say what has the keyboard: trust a wand click into it
                     p = self.st.wand_click() if snap.get("wand") else None
-                    c = dict(c, frame=[p[0] - 70, p[1] - 16, 140, 32]) if p else {}
+                    inside = p and (not c.get("window") or self.st.wand_clicked_in(c["window"]))
+                    c = dict(c, frame=[p[0] - 70, p[1] - 16, 140, 32]) if inside else {}
                 if not snap["into"] and c.get("kind") != "secret":  # you point at something: that's meant
                     c = {}
                 elif snap.get("wand") and c.get("kind") == "text" and not self.st.wand_clicked_in(c.get("frame")):

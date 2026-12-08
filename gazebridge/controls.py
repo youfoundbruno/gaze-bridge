@@ -92,6 +92,11 @@ def _before(el) -> str:
         return ""
 
 
+# apps that show no accessibility at all inside their window, text fields included (checked:
+# Spotify refuses AXManualAccessibility). Only these get the "type where the wand clicked" fallback.
+HIDDEN_FIELD_APPS = {"com.spotify.client"}
+
+
 def focused(own_pid=None, pid=None) -> dict:
     """The text field that has the keyboard, like at(); {kind: "secret"} for a password, {} when
     you're not in one (or it can only be read), {own: True} in our own window."""
@@ -116,8 +121,12 @@ def focused(own_pid=None, pid=None) -> dict:
         win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         f = (_frame(el) if el is not None else None) or (_frame(win) if win is not None else None)
         return dict(kind="text", frame=f, name="", bundle_id=bundle, pid=pid, type=None, one_line=True) if f else {}
-    if el is None:       # an app that hides everything inside it (Spotify): only a wand click says where
-        return dict(kind="text", blind=True, frame=None, name="", bundle_id=bundle, pid=pid, type=None, one_line=True)
+    if el is None and bundle in HIDDEN_FIELD_APPS:    # it hides its insides: only a wand click says where
+        win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+        return dict(kind="text", blind=True, frame=None, window=_frame(win) if win is not None else None,
+                    name="", bundle_id=bundle, pid=pid, type=None, one_line=True)
+    if el is None:
+        return {}
     if _text(_attr(el, "AXSubrole")) == "AXSecureTextField":
         return dict(kind="secret")
     if _role(el) not in TEXT_INPUT_ROLES:  # a page you write in (a mail, a document) is named by its outer part
