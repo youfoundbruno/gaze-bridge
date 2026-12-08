@@ -30,7 +30,7 @@ CANCEL_WORDS = {"cancel", "cancela", "cancelar", "esquece", "nevermind", "never 
 # iPhone (through macOS iPhone Mirroring). Checked before the Mac commands.
 PHONE = r"(iphone|telemovel|phone)"
 PHONE_OPEN = r"^(?:open|abre|abrir|abra|launch|lanca)\s+(?:a |o |as |os |the )?(.+?)(?:\s+(?:no|on the|on|in)\s+" + PHONE + r")?$"
-PHONE_SHOW = r"\b(?:show|mostra|abre|open|ir para|go to)?\s*(?:o |my |the )?" + PHONE + r"\b"
+PHONE_SHOW = r"(?:(?:show|mostra|abre|open|ir para|go to) )?(?:o |o meu |my |the )?(?:iphone|iphone mirroring)(?: please| por favor)?"
 PHONE_HOME = r"\b(home|home screen|ecra principal|ecra inicial|inicio)\b"
 PHONE_SWITCH = r"\b(app switcher|switcher|multitarefa|apps abertas|aplicacoes abertas)\b"
 
@@ -59,7 +59,7 @@ QUICK = [
     ("scroll_up", r"(?:scroll |go )?(?:up|sobe|para cima)(?: a lot| muito| bastante)?"),
     ("focus", r"(?:focus|foca)"),
     ("pin", r"(?:pin|marca)"),
-    ("send", r"(?:send|envia|enter|return)"),
+    ("send", r"(?:send|envia|enviar|(?:press |carrega em |carrega no )?(?:enter|return))"),
     ("quick_cal", r"(?:quick calibration|calibracao rapida|calibração rápida)"),
     ("recenter", r"(?:recenter|recentra|recentrar)"),
     ("recalibrate", r"(?:recalibrate|recalibra|recalibrar)"),
@@ -74,21 +74,31 @@ CONFIRM_S = 12
 WRITE_FOR_ME = re.compile(r"^(?:type of\b|(?:write|escrev\w+) (?:me|us|a|an|the|some|about|something|um|uma|uns|umas|o|os|as|sobre|algo)\b)")
 # Starts like something to do on screen: your AI works out what, and asks before it clicks.
 TO_DO = re.compile(r"^(?:please |por favor )?(?:click|double click|press|tap|open|close|select|choose|tick|untick|check the|archive|delete|"
-                   r"scroll|switch to|go to|clica|clique|carrega|abre|abra|fecha|feche|seleciona|escolhe|arquiva|apaga|desce|sobe|muda para|vai para)\b")
-_AIS = r"(?:ai|ia|claude|cloud|chat ?gpt|gemini|grok|codex|cursor)"
-# "Ask Claude …": for your AI, whatever you're in
-ASK_AI = re.compile(rf"^(?:(?:ask|hey) (?:the |my )?|(?:pergunta|pergunte|perguntar) (?:a minha |ao |a |o )?){_AIS}\b")
+                   r"scroll|switch to|go to|clica|clique|clicar|carrega|carregar|abre|abra|abrir|fecha|feche|fechar|"
+                   r"seleciona|selecione|selecionar|escolhe|escolha|escolher|arquiva|arquive|arquivar|apaga|apague|apagar|desce|sobe|muda para|vai para)\b")
+_AIS = "ai|ia|claude|cloud|chat ?gpt|gemini|grok|codex|cursor"
+
+
+def for_ai(t: str, name: str = "") -> bool:
+    """"Ask Claude …", said in a text field: for your AI, not words to write."""
+    who = f"(?:{_AIS}|{re.escape(normalize(name)) or 'ai'})"
+    return bool(re.match(rf"(?:ask (?:my )?|(?:pergunta|pergunte|perguntar) (?:a minha |ao |a |o )?){who}\b(?! (?:team|provider|support|engineer|equipa))", t))
 
 
 def quick_command(t: str) -> str | None:
     if re.match(COMMANDS[0][1], t):      # "type …": the words themselves, no AI needed
         return None if WRITE_FOR_ME.match(t) else "type"
-    return next((name for name, rx in QUICK if re.fullmatch(rx + _TAIL, t)), None)
+    return next((name for name, rx in QUICK if re.fullmatch("(?:please |por favor )?" + rx + _TAIL, t)), None)
 
 
 def is_command(text: str) -> bool:
     t = normalize(text)
     return t in YES or t in CANCEL_WORDS or quick_command(t) is not None
+
+
+def could_be(text: str) -> bool:
+    """Between two languages, the less likely one may be a command, but never Return or a click."""
+    return is_command(text) and quick_command(normalize(text)) not in ("send", "click", "double", "type")
 
 
 class VoiceController:
@@ -217,13 +227,13 @@ class VoiceController:
         return gx, gy, level, None
 
     def _wait_silence(self, mode, snap, done):
-        done.wait()
+        done.wait(95)
         if self.snapshot is snap:
             self.end(mode)
 
     def _wait_limit(self, mode, snap, done):
         """Nobody holds a key for five minutes: its release was missed, so let go of the mic."""
-        done.wait()
+        done.wait(305)
         if self.snapshot is snap:
             self.cancel(mode)
 
@@ -238,6 +248,7 @@ class VoiceController:
             if not quiet and not self._failed:
                 self.hud("cancelled")
         finally:
+            self._tidy(self.snapshot)
             self.st.ui_queue.put(("lock", False))
             self.st.ui_queue.put(("field", None))
             self.busy.release()
@@ -252,7 +263,7 @@ class VoiceController:
                 return
             if mode == "command" and self.mode == "mouse":       # the same key
                 mode = "mouse"
-            if self.snapshot["into"]:       # before any of it is turned into text
+            if self.mode in ("command", "mouse"):       # before any of it is turned into text
                 if not self.snapshot["known"].wait(9):
                     self.snapshot["field"] = {"error": "slow"}
                 c = self.snapshot.get("field", {})
@@ -270,7 +281,7 @@ class VoiceController:
                     self.log("lips: not seen well enough, all sound kept")
             self.hud("transcribing")
             self._note = None
-            text, lang, wrong = ("", None, None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio, self._likely(mode), is_command if mode == "command" else None)
+            text, lang, wrong = ("", None, None) if silent(audio) or not self.rec.spoke else self.stt.transcribe(audio, self._likely(mode), could_be if mode in ("command", "mouse") else None)
             self._note = "stt_used_mac_" + wrong if wrong else None
             self.log(f"heard ({lang}): {len(text.split())} words")      # never the words themselves
             if not text or normalize(text) in CANCEL_WORDS:
@@ -295,6 +306,7 @@ class VoiceController:
             self.log("voice error:", repr(e))
             self.hud("error")
         finally:
+            self._tidy(self.snapshot)
             self.st.ui_queue.put(("lock", False))
             self.st.ui_queue.put(("field", None))
             self.busy.release()
@@ -318,9 +330,14 @@ class VoiceController:
             except Exception as e:
                 self.log(f"screenshot ({name}) failed:", repr(e))
         try:
-            if snap.get("into") and not snap["known"].is_set():
-                own = self.st.try_field                             # the welcome guide's: we can't ask our own window
-                snap["field"] = c = dict(kind="text", frame=own, practice=True) if own else self.ax.call({"cmd": "focused"})
+            if mode in ("command", "mouse") and not snap["known"].is_set():
+                c = self.ax.call({"cmd": "focused"})
+                if c.get("own"):                                    # the welcome guide: we can't ask our own window
+                    f = self.st.try_field
+                    c = dict(kind="text", frame=f, practice=True) if f else {}
+                if not snap["into"] and c.get("kind") != "secret":  # you point at something: that's meant
+                    c = {}
+                snap["field"] = c
                 snap["known"].set()
                 self._started.wait(10)
                 if c.get("error") and mode == "command":            # a command still works, nothing else is done
@@ -362,6 +379,17 @@ class VoiceController:
         except Exception as e:
             self.log("capture error:", repr(e))
         snap["ready"].set()
+        if snap.get("over"):
+            self._tidy(snap)
+
+    @staticmethod
+    def _tidy(snap):
+        """A command or a cancelled recording leaves no screenshots behind."""
+        if snap:
+            snap["over"] = True
+            for k in () if snap.get("used") else ("zoom", "window", "full"):
+                if snap.get(k):
+                    Path(snap[k]).unlink(missing_ok=True)
 
     def _pin(self, snap):
         """What you sent is also the target for get_gaze_target."""
@@ -429,6 +457,7 @@ class VoiceController:
 
     def _send(self, text, lang):
         snap = self.snapshot
+        snap["used"] = True
         snap["ready"].wait(6)
         msg = self.compose(text, lang, snap)
         who = self.st.ai
@@ -490,6 +519,13 @@ class VoiceController:
         self.hud("sent" if send else "pasted", text=text, no_shot=snap.get("no_shot"))
         self.log(f"{'sent to' if send else 'pasted, not sent:'} {who.name} in {tty}")
 
+    @staticmethod
+    def _same_field(a, b) -> bool:
+        """A document may grow or scroll meanwhile; a field of a form stays where it is."""
+        f, g = a.get("frame"), b.get("frame")
+        return a.get("pid") == b.get("pid") and (not (f and g and a.get("one_line")) or
+                                                 all(abs(f[i] - g[i]) < 4 for i in (0, 1, 2)))
+
     def _in_field(self, text, lang) -> bool:
         """Writes it into the text field you're in. False if you aren't in one, or it's a
         command: "send", "scroll down"… "Ask Claude …" asks instead."""
@@ -498,14 +534,14 @@ class VoiceController:
         if not c:
             return False
         action = quick_command(t)
-        if action in ("click", "double", "scroll_down", "scroll_up", "focus", "send") or (self._pending and t in YES):
+        if (action and action != "type" and t not in ("pin", "marca")) or (self._pending and t in YES):
             self._run_command(text, lang)
             return True
         if c.get("error"):
             self.hud("error")
             return True
-        if action == "type":
-            text = text.split(None, 1)[1] if " " in text.strip() else text
+        if action == "type" and re.match(r"\w+ [^\W\d]", t):      # not "type 2 diabetes"
+            text = text.split(None, 1)[1]
         if c.get("practice"):
             self.control = c
             self._dictate(text)
@@ -513,11 +549,11 @@ class VoiceController:
         now = self.ax.call({"cmd": "focused"})
         if now.get("kind") == "secret":
             self.hud("no_password")
-        elif self.st.ai is not None and ASK_AI.match(t):
+        elif self.st.ai is not None and for_ai(t, self.st.ai.name):
             snap["only_window"] = self.mode == "mouse"
             self._capture(snap, "claude")
             self._to_ai(text, lang, snap)
-        elif now.get("kind") != "text" or now.get("pid") != c.get("pid"):
+        elif now.get("kind") != "text" or not self._same_field(now, c):
             self._not_sent(text, "you left the text field")
         else:
             self._dictate(text, now)
@@ -552,6 +588,8 @@ class VoiceController:
         app = c["bundle_id"] if c else (snap.get("info") or {}).get("bundle_id")
         c = c or self.control or {}
         text = spoken.written(ai.plain(text), c.get("type"), c.get("one_line", False)) if c.get("kind") == "text" else ai.plain(text)
+        if c.get("before", "").strip() and c["before"] not in "([{<\"'“‘«/\\@#_-" and text[:1].isalnum() and not c.get("type"):
+            text = " " + text                # not stuck to the last word
         self._typed_in = None
         if not app or not macos.wait_front(app, 1.0) or not macos.paste_items([("text", text)], only_in=app):
             return self._not_sent(text, "the text field's app isn't in front")
@@ -564,7 +602,7 @@ class VoiceController:
         ch = self.st.choice if mode in ("choose", "command") else None
         if ch and not ch.get("picker"):
             return [o["name"] for o in ch["options"][:40]]
-        return SAID if mode == "command" else []
+        return SAID if mode in ("command", "mouse") and not self.snapshot.get("field") else []
 
     def _choose(self, text):
         """Set the held control, or pick from the list that's up. A menu does things, so there
@@ -619,7 +657,7 @@ class VoiceController:
     def ready_for_return(self) -> bool:
         """Thumbs up right after dictating: wait until the words are in, and don't press
         Return if they didn't get there."""
-        if not self.busy.locked() or self.mode != "dictate":
+        if not self.busy.locked() or not (self.mode == "dictate" or (self.snapshot or {}).get("field")):
             return True
         self._typed_in = None
         if not self.busy.acquire(timeout=20):
@@ -652,7 +690,7 @@ class VoiceController:
             body = parts[1].strip() if len(parts) > 1 else ""
             iphone.type_text(body)
             return f"typed {body[:40]!r} on iPhone"
-        if re.search(PHONE_SHOW, t) and len(t.split()) <= 4:
+        if re.fullmatch(PHONE_SHOW, t):
             iphone.open_mirroring()
             return "iPhone Mirroring"
         return None
@@ -678,12 +716,17 @@ class VoiceController:
             return self.hud("changed") if time.time() > self._pending[0] else self.confirm()
         with self._state:
             self._pending = None
+        if t in YES and self.st.ai is not None:               # nothing was asked, or too late
+            return self.hud("not_understood", text=text)
         action = quick_command(t)
+        if action == "type" and self.st.ai is not None and re.match(r"write|escrev", t):
+            action = None                     # no field to write in: it's a request
         if action is None and self.st.ai is not None:
             if self.st.ai.brain and TO_DO.match(t) and len(t.split()) <= 14 and not text.rstrip().endswith("?"):
                 return self._ask_ai(text, lang, snap)
             return self._to_ai(text, lang, snap)
-        if action is None and not WRITE_FOR_ME.match(t):      # no AI: look for a keyword. "Don't click" isn't a click
+        if action is None and not WRITE_FOR_ME.match(t) and len(t.split()) <= 4 and not text.rstrip().endswith("?"):
+            # no AI: look for a keyword, in short phrases only. "Don't click" isn't a click
             action = None if NEGATED.search(t) else next((name for name, rx in COMMANDS if re.search(rx, t)), None)
         result = None
         need = {"click": "element", "double": "element", "scroll_down": "window", "scroll_up": "window",

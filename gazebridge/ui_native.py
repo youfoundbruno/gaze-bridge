@@ -1929,7 +1929,6 @@ class Onboarding:
             "person": ("figure.seated.side.right", ("#0a84ff",)),
             "phone": ("iphone.gen3", ("#0a84ff", "#cfe5ff")),
             "point": ("hand.point.up.left.fill", ("#0a84ff",)),
-            "cam": ("camera.fill", ("#0a84ff",)),
             "chat": ("bubble.left.and.text.bubble.right.fill", ("#0a84ff",)),
             "pinch": ("hand.pinch.fill", ("#30d158",)),
         }.items()}

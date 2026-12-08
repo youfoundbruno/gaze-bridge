@@ -90,7 +90,7 @@ def amount(text: str, now: float, lo: float, hi: float) -> float | None:
     """A slider's new value: "40", "40 percent", "half", "maximum", "a bit more"."""
     percent = "%" in text or re.search(r"\b(percent|por cento)\b", normalize(text))
     number = re.fullmatch(r"\D*?(-?\d+(?:[.,]\d+)?)\D*", text)
-    t = _digits(normalize(text))
+    t = _digits(re.sub(r"\b(?:one |a )?hundred\b|\bcem\b", "100", normalize(text)))
     v = float(number[1].replace(",", ".")) if number else next((float(w) for w in t.split() if w.isdigit()), None)
     if NEGATED.search(t):
         return None

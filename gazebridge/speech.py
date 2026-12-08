@@ -84,7 +84,10 @@ def locales() -> list[str]:
     """What macOS can listen to, such as "pt-PT". Empty before macOS 26."""
     global _locales
     if _locales is None:
-        _locales = list(ask_helper("locales", timeout=10).get("locales") or [])
+        a = ask_helper("locales", timeout=10)
+        if "locales" not in a:             # no answer this time: ask again later
+            return []
+        _locales = list(a["locales"] or [])
     return _locales
 
 

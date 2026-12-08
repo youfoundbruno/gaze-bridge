@@ -283,6 +283,15 @@ def is_own_or_ignored(info: dict, own_pid: int, ignore_bundles: set, composer_bu
     return b in composer_bundles and info.get("role") in TEXT_INPUT_ROLES
 
 
+def secure_input() -> bool:
+    """Is some app keeping what you type secret, as password fields do?"""
+    import ctypes
+    try:
+        return bool(ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon").IsSecureEventInputEnabled())
+    except Exception:
+        return False
+
+
 def frontmost_app() -> str | None:
     a = NSWorkspace.sharedWorkspace().frontmostApplication()
     return str(a.bundleIdentifier()) if a else None

@@ -20,9 +20,9 @@ To record the real thing, turn on **Demo Mode (Show in Recordings)** in the menu
 - **Gaze tracking from the webcam** — MediaPipe face and iris landmarks, a per-screen
   calibrated model, head-pose fusion and multi-display support. It knows how precise it
   is right now and acts at the **screen**, **window** or **element** level accordingly.
-- **Two modes, together or alone** — **Eye Control** and **Hand Control**, each with one
+- **Three ways, together or alone** — **Hand Control** (recommended), **Eye Control**, and your voice alone. The first two each have one
   switch in the menu. Turn one off and its options disappear. With both off the camera is
-  off too, and your voice goes by the keyboard and the mouse: hold right ⌘ to write in the
+  off too, and your voice goes by the keyboard and the mouse, which can do less: hold right ⌘ to write in the
   field you're in, or to ask your AI about the window under the pointer.
 - **Talk to the AI you choose** — Claude, ChatGPT, Codex, Cursor, Antigravity, Grok, T3 Code
   and others, or a tool running in Terminal or iTerm such as Claude Code or Codex. Hold right ⌘ or show 🤙, speak (any language, transcribed on-device
@@ -263,7 +263,7 @@ by how they're arranged in System Settings. No screenshot? The pill says why: ma
 
 Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk to …** picks your AI. **Eye Control** and **Hand Control** are the two main switches, and each shows its options only while it's on. **Camera**, **Microphone** and **Show Hints** are always there, under **Settings**. Anything not proven yet is under **Experimental**: bolder selection, pointer and scrolling by gaze, air writing, iPhone features, Desk View, Demo Mode and the MCP setup.
 
-- **First launch** opens a short welcome guide: the two ways to control your Mac and why each permission is needed, the permissions one by one with live status, a practice page (point at dots, pinch a button, say your name, 👍), the AI you want to talk to (with links to get one if you have none) and, if you like, calibration for Eye Control. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`. Menu → Hand Control → **Gesture Guide → All Gestures and Voice Commands…** lists everything.
+- **First launch** opens a short welcome guide: the three ways to control your Mac and why each permission is needed, the permissions one by one with live status, a practice page (point at dots, pinch a button, say your name, 👍), the AI you want to talk to (with links to get one if you have none) and, if you like, calibration for Eye Control. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`. Menu → Hand Control → **Gesture Guide → All Gestures and Voice Commands…** lists everything.
 - **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear just below them.
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to your AI.

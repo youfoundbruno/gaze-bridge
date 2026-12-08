@@ -240,9 +240,8 @@ class Hotkeys:
     @staticmethod
     def _is_pressed(code, flags):
         import Quartz
-        m = {61: Quartz.kCGEventFlagMaskAlternate, 54: Quartz.kCGEventFlagMaskCommand,
-             60: Quartz.kCGEventFlagMaskShift, 62: Quartz.kCGEventFlagMaskControl,
-             63: Quartz.kCGEventFlagMaskSecondaryFn}[code]
+        # this very key, not its twin on the left (NX_DEVICER…KEYMASK)
+        m = {61: 0x40, 54: 0x10, 60: 0x04, 62: 0x2000, 63: Quartz.kCGEventFlagMaskSecondaryFn}[code]
         return bool(flags & m)
 
     def _cancel_pending(self):

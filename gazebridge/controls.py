@@ -79,17 +79,39 @@ def at(x, y) -> dict:
     return got or (_describe(_deeper(el, x, y)) if el is not None and _role(el) in ("AXGroup", "AXWebArea") else {})
 
 
+def _before(el) -> str:
+    """The character just before the cursor."""
+    try:
+        ok, at = macos.AXValueGetValue(_attr(el, "AXSelectedTextRange"), macos.kAXValueCFRangeType, None)
+        if not ok or at[0] < 1:
+            return ""
+        rng = macos.AXValueCreate(macos.kAXValueCFRangeType, (at[0] - 1, 1))
+        err, got = macos.AXUIElementCopyParameterizedAttributeValue(el, "AXStringForRange", rng, None)
+        return str(got)[:1] if err == 0 and got else ""
+    except Exception:
+        return ""
+
+
 def focused(own_pid=None, pid=None) -> dict:
     """The text field that has the keyboard, like at(); {kind: "secret"} for a password, {} when
-    you're not in one (or it can only be read)."""
+    you're not in one (or it can only be read), {own: True} in our own window."""
     if not macos.ax_trusted():
         return dict(error="Accessibility isn't allowed")
     pid = pid or _front()
-    if not pid or pid == own_pid:
+    if not pid:
         return {}
+    if pid == own_pid:
+        return dict(own=True)
+    macos._enable_app_accessibility(pid)
     app = macos.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     bundle = str(app.bundleIdentifier()) if app and app.bundleIdentifier() else None
-    el = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
+    for wait in (0, 0.15, 0.3):            # an app that was just told to answer needs a moment
+        time.sleep(wait)
+        el = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
+        if el is not None:
+            break
+    if (el is None or bundle in TERMINAL_APPS) and macos.secure_input():      # sudo, or an app that doesn't say
+        return dict(kind="secret")
     if bundle in TERMINAL_APPS:            # some draw their own text and say nothing about it
         win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         f = (_frame(el) if el is not None else None) or (_frame(win) if win is not None else None)
@@ -101,11 +123,11 @@ def focused(own_pid=None, pid=None) -> dict:
     if _role(el) not in TEXT_INPUT_ROLES:  # a page you write in (a mail, a document) is named by its outer part
         el = _attr(el, "AXHighestEditableAncestor")
         f = _frame(el) if el is not None else None
-        return dict(kind="text", frame=f, name=_name(el), bundle_id=bundle, pid=pid, type=None, one_line=False) if f else {}
+        return dict(kind="text", frame=f, name=_name(el), bundle_id=bundle, pid=pid, type=None, one_line=False, before=_before(el)) if f else {}
     if not (_settable(el, "AXValue") or _settable(el, "AXSelectedText")):
         return {}
     got = _describe(el)
-    return dict(got, kind="text", type=got.get("type"), one_line=got.get("one_line", True), bundle_id=bundle) \
+    return dict(got, kind="text", type=got.get("type"), one_line=got.get("one_line", True), bundle_id=bundle, before=_before(el)) \
         if got.get("kind") in ("text", "number") else {}
 
 

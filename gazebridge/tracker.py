@@ -2792,7 +2792,7 @@ def voice_keys(st, args, voice):
             VOICE.cancel(m)
 
     keys = voice.Hotkeys(binds, on_start=on_start, on_end=on_end, on_cancel=on_cancel, log=log, on_tap=on_tap)
-    keys.click_cancels = lambda m: m == "command" and st.camera_off()      # ⌘-clicking things, not talking
+    keys.click_cancels = lambda m: m == "command" and not st.wand_on()      # ⌘-clicking things, not talking
     return keys
 
 
