@@ -176,7 +176,8 @@ class State:
         self.ai = None                 # the one you talk to
         self.paused = False
         self.offered = None            # since when a quick calibration is offered
-        self.cal_page = None           # since when the welcome guide shows "Calibrate Now"
+        self.cal_page = None           # since when the welcome guide waits for a thumbs up
+        self.try_field = None          # where its practice field is, on screen
         self.stopped = False           # "Turn Off Camera": camera released, nothing runs
         self.cam_problem = None        # None | "cam_denied" | "cam_missing"
         self.phone = PhoneGlance()     # look down at the phone -> copy to (Universal) clipboard
@@ -898,7 +899,11 @@ def hud(st, kind, **kw):
 
 def find_control(st: State, p):
     """What is being pinched? A text field, list, switch or slider listens while it's held."""
-    c = AX.call({"cmd": "control", "x": p[0], "y": p[1]}, 0.9)
+    f = st.try_field                         # our own window can't be asked
+    if f and f[0] <= p[0] <= f[0] + f[2] and f[1] <= p[1] <= f[1] + f[3]:
+        c = dict(kind="text", frame=f, practice=True)
+    else:
+        c = AX.call({"cmd": "control", "x": p[0], "y": p[1]}, 0.9)
     if not c.get("kind"):
         return
     st.control = (p, c)
@@ -1057,8 +1062,9 @@ def answer(st: State, yes: bool) -> bool:
         log("calibration offer:", "thumbs up" if yes else "thumbs down")
         st.ui_queue.put(("offer_yes" if yes else "offer_no", None))
         return True
-    if st.cal_page and yes:                  # else its Return would skip that page
-        st.ui_queue.put(("onboard", {"action": "thumb"}))
+    if st.cal_page:                          # else its Return would skip that page
+        if yes:
+            st.ui_queue.put(("onboard", {"action": "thumb"}))
         return True
     return False
 
@@ -1524,7 +1530,6 @@ class UI:
         "confirm_click": ("cursorarrow.click.2", "#ff9f0a", "confirm_click", "confirm_sub", None, 12.0),
         "confirm_type": ("character.cursor.ibeam", "#ff9f0a", "confirm_type", "confirm_sub", None, 12.0),
         "changed": ("arrow.triangle.2.circlepath", "#ff9f0a", "changed", "changed_sub", None, 3.5),
-        "ai_failed": ("exclamationmark.triangle.fill", "#ff9f0a", "ai_failed", None, None, 5.0),
         "not_running": ("terminal", "#ff9f0a", "not_running", "not_running_sub", None, 5.0),
         "asking": ("questionmark.bubble.fill", "#ff9f0a", "asking", "asking_sub", None, 5.0),
         "ai_chosen": ("checkmark.circle.fill", "#30d158", "ai_chosen", None, None, 2.0),
@@ -1614,6 +1619,8 @@ class UI:
         if self._cfg.get("desk") and not st.stopped:
             self.desk.toggle(True, d=N.active_display(st))
         self.onboarding = None
+        self._guide_hello = False     # the welcome guide asks you to say hello to your AI
+        self._guide_after = False     # calibration was started from the welcome guide
         self._offer, self._offer_next, self._offered = None, 0.0, []
         self._missed, self._top_since = 0, None
         self._asking_key = False
@@ -1911,6 +1918,8 @@ class UI:
                 self.drop.hide()
         elif name == "onboarding":
             self.show_onboarding()
+        elif name == "all_gestures":
+            self.show_onboarding("gestures")
         elif name == "quit":
             self.quit()
 
@@ -2088,13 +2097,36 @@ class UI:
         elif a == "ai":
             self._do_cmd("ai:" + str(msg.get("id")))
         elif a == "page":
+            st.try_field = None
+            self._guide_hello = bool(msg.get("hello"))
             st.cal_page = time.time() if msg.get("cal") and self.onboarding.win.isVisible() else None
+        elif a == "hand":                         # several times a second, on the pages you practise on
+            if not self.onboarding.win.isVisible():
+                st.cal_page = st.try_field = None
+                return
+            st.try_field = self.onboarding.on_screen(msg.get("field"), self.main_h)
+            seen = HANDS is not None and time.time() - HANDS.status.get("t", 0) < 0.6
+            self.onboarding.tell("setHand", dict(
+                cam=HANDS is not None and not st.stopped and not st.cam_problem and permissions.allowed("camera") is True,
+                on=HANDS is not None and HANDS.gestures, paused=st.paused, seen=seen,
+                hint=HANDS.status.get("hint") if seen else None, mic=VOICE is not None))
+        elif a == "hands_on":
+            if HANDS is not None and not HANDS.gestures:
+                self._do_cmd("gestures")
         elif a == "thumb":
             if st.cal_page and self.onboarding.win.isVisible():
-                return self._onboarding_message({"action": "calibrate"})
+                return self.onboarding.tell("thumb")
             st.cal_page = None
+        elif a == "heard":
+            self.onboarding.tell("heard", msg.get("text", ""))
+        elif a == "gestures":
+            (HOME / "onboarded").touch()
+            self._guide(page=0)
+            self.show_onboarding("gestures")
+        elif a == "close_list":
+            self.onboarding.close()
         elif a in ("close", "calibrate"):
-            st.cal_page = None
+            st.cal_page = st.try_field = None
             (HOME / "onboarded").touch()
             self._guide(page=0)
             self.onboarding.close()
@@ -2107,7 +2139,10 @@ class UI:
                 if not st.eyes_on:
                     st.eyes_on = True
                     self._save_settings()
-                self.root.after(700, lambda: self.start_calibration("all"))
+                def start():
+                    self.start_calibration("all")
+                    self._guide_after = self.calib is not None     # then its last page
+                self.root.after(700, start)
 
     def check_displays(self):
         """A display came, went, moved or changed size: every overlay is placed from these."""
@@ -2161,6 +2196,10 @@ class UI:
 
     def show_hud(self, ev):
         kind = ev.get("kind")
+        ob = self.onboarding
+        if kind in ("sent", "pasted") and ob is not None and ob.win.isVisible() and self._guide_hello:
+            ob.tell("sent")                           # your hello: see the answer, then the guide again
+            self.root.after(5000, lambda: ob.win.isVisible() and ob.win.orderFrontRegardless())
         d = self.N.active_display(self.st)
         if kind == "listening":
             self.listening = True
@@ -2184,8 +2223,6 @@ class UI:
             if self._hands():
                 subtitle = self._t("confirm_hand")
             title = title.replace("{what}", text if len(text) < 50 else text[:47] + "…")
-        elif kind == "ai_failed":
-            subtitle = text[:80]
         elif text and kind in ("sent", "pasted", "not_understood", "typed"):
             subtitle = "“" + (text if len(text) < 60 else text[:57] + "…") + "”"
         elif text and kind in ("done", "phone", "next_field"):
@@ -2636,6 +2673,9 @@ class UI:
         self.calscreen.close()
         self.calib = None
         st.calibrating = False
+        if self._guide_after:
+            self._guide_after = False
+            self.root.after(2600, lambda: self.show_onboarding("finish"))
         if cancel:
             log("calibration cancelled")
             self.show_hud({"kind": "cancelled"})
@@ -2718,7 +2758,8 @@ def voice_keys(st, args, voice):
     """The keys you hold to talk, command or write. Not started yet; None if there are none."""
     binds = {}
     if args.voice:
-        binds[args.ask_key] = "claude"
+        if args.ask_key != "none":
+            binds[args.ask_key] = "claude"
         if args.command_key != "none":
             binds[args.command_key] = "command"
     if WRITER is not None and args.write_key != "none":
@@ -2843,12 +2884,12 @@ def main():
     ap.add_argument("--beta", type=float, default=0.003)
     ap.add_argument("--alpha", type=float, default=1.0, help="ridge regularisation")
     ap.add_argument("--no-voice", dest="voice", action="store_false", help="disable push-to-talk")
-    ap.add_argument("--ask-key", default="right_option",
-                    choices=["right_option", "right_command", "right_shift", "right_control", "fn"],
-                    help="hold to talk to your AI about what you're looking at")
+    ap.add_argument("--ask-key", default="none",
+                    choices=["right_option", "right_command", "right_shift", "right_control", "fn", "none"],
+                    help="a second key that always asks your AI, never a command")
     ap.add_argument("--command-key", default="right_command",
                     choices=["right_option", "right_command", "right_shift", "right_control", "fn", "none"],
-                    help="hold to say a quick command (click, scroll, focus…) about what you're looking at")
+                    help="hold and talk: a command (click, scroll, focus…) is done, anything else goes to your AI")
     ap.add_argument("--mic", help="part of the microphone's name (default: the one chosen in the menu, else the Mac's own)")
     ap.add_argument("--whisper-model", help="always use this MLX Whisper model from Hugging Face "
                     "(normally chosen in the menu, under Speech to Text)")

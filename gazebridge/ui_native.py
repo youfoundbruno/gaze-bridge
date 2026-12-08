@@ -105,9 +105,9 @@ def ui_language() -> str:
 
 S = {
     "en": dict(
-        listening="Listening", listening_ai="Release ⌥ to send to {ai}", listening_hand="Lower your hand to send to {ai} · 👎 cancels", listening_field="Release the pinch to write it here",
-        listening_cmd="Say a command — release ⌘ when done",
-        listening_type="Release ⌘ to write it here", listening_win="Release ⌘ to send this window to {ai}",
+        listening="Listening", listening_ai="Release to send to {ai}", listening_hand="Lower your hand to send to {ai} · 👎 cancels", listening_field="Release the pinch to write it here",
+        listening_cmd="Say a command, or ask {ai} — then release ⌘",
+        listening_type="Release ⌘ to write it here  ·  “ask {ai} …” asks instead", listening_win="Release ⌘ to send this window to {ai}",
         no_password="Password field", no_password_sub="Type passwords yourself — nothing was kept or sent",
         transcribing="Transcribing", transcribing_sub="On this Mac, privately",
         no_shot="No screenshot: allow Screen Recording in System Settings", no_shot_failed="The screenshot didn't work",
@@ -135,7 +135,7 @@ S = {
         confirm_hand="👍 or tap right ⌘ to do it  ·  👎 cancels",
         confirm_sub="Tap right ⌘ to do it  ·  or hold it and say “yes”",
         changed="Not done", changed_sub="The window changed. Say it again",
-        ai_failed="{ai} couldn't answer", not_running="{ai} isn't open — message copied",
+        not_running="{ai} isn't open — message copied",
         not_running_sub="Start it in Terminal, then try again or paste",
         asking="{ai} is waiting for your answer", asking_sub="Answer it first. Your message is on the clipboard",
         ai_chosen="Talking to {ai}", m_ai="Talk to {ai}", m_ai_none="No AI app found", terminal="Terminal",
@@ -146,7 +146,7 @@ S = {
         m_voice_only="Voice only — camera off", m_hands_only="Following your hand",
         m_following="Following your gaze", m_paused="Paused", m_screen="Screen", m_precision="Precision",
         lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
-        m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command", m_signs="Hand Signs: 🤙 👍 👎 ✋", m_lips="🤙 Only When My Lips Move",
+        m_cmd="Hold right ⌘: a command, or ask your AI", m_signs="Hand Signs: 🤙 👍 👎 ✋", m_lips="🤙 Only When My Lips Move",
         m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_head="Head Helps Move the Pointer", m_bold="Bolder Element Selection", m_hints="Show Hints", m_cursor="Pointer Follows Gaze",
         m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…", m_quick="Quick Calibration", m_cal="Calibration",
         m_over="Start Over", m_erase="Erase All Calibration and Begin Again",
@@ -215,7 +215,7 @@ S = {
         demo_on="Demo Mode on", demo_on_sub="The glow, wand, hints and camera now show in recordings",
         demo_off="Demo Mode off", demo_off_sub="Overlays are only on your screen again",
         desk_none="No Desk View camera", desk_none_sub="Use your iPhone as the Mac's webcam (Continuity Camera)",
-        m_guide="Gesture Guide", m_coach="Show Hand Guide",
+        m_guide="Gesture Guide", m_all="All Gestures and Voice Commands…", m_coach="Show Hand Guide",
         pose_wand="Wand", pose_grab="Dragging", pose_talk="Listening", pose_press="Click… hold to drag or talk", pose_pinch="Pinch", pose_palm="Open palm", pose_vee="Two fingers",
         pose_point="Pointing", pose_fist="Fist", pose_call="Talking to your AI", pose_hand="Hand", pose_none="Hand",
         hand_none="Hand not in view", hand_ok="Tracking well",
@@ -250,9 +250,9 @@ S = {
         mirror_glance_off="Glance won't open Mirroring",
     ),
     "pt": dict(
-        listening="A ouvir", listening_ai="Solte o ⌥ para enviar para {ai}", listening_hand="Baixe a mão para enviar para {ai} · 👎 cancela", listening_field="Abra os dedos para escrever aqui",
-        listening_cmd="Diga um comando — solte o ⌘ no fim",
-        listening_type="Solte o ⌘ para escrever aqui", listening_win="Solte o ⌘ para enviar esta janela para {ai}",
+        listening="A ouvir", listening_ai="Solte para enviar para {ai}", listening_hand="Baixe a mão para enviar para {ai} · 👎 cancela", listening_field="Abra os dedos para escrever aqui",
+        listening_cmd="Diga um comando ou pergunte ao {ai} — depois solte o ⌘",
+        listening_type="Solte o ⌘ para escrever aqui  ·  “pergunta ao {ai} …” pergunta", listening_win="Solte o ⌘ para enviar esta janela para {ai}",
         no_password="Campo de palavra-passe", no_password_sub="Escreva as palavras-passe à mão — nada foi guardado nem enviado",
         transcribing="A transcrever", transcribing_sub="Neste Mac, em privado",
         no_shot="Sem captura: permita a Gravação do ecrã nas Definições do Sistema", no_shot_failed="A captura de ecrã falhou",
@@ -280,7 +280,7 @@ S = {
         confirm_hand="👍 ou toque em ⌘ direito para fazer  ·  👎 cancela",
         confirm_sub="Toque no ⌘ direito para fazer  ·  ou mantenha-o e diga “sim”",
         changed="Não foi feito", changed_sub="A janela mudou. Diga outra vez",
-        ai_failed="{ai} não respondeu", not_running="{ai} não está aberto — mensagem copiada",
+        not_running="{ai} não está aberto — mensagem copiada",
         not_running_sub="Abra-o no Terminal e tente de novo, ou cole",
         asking="{ai} está à espera da sua resposta", asking_sub="Responda primeiro. A mensagem está na área de transferência",
         ai_chosen="A falar com {ai}", m_ai="Falar com {ai}", m_ai_none="Nenhuma app de IA encontrada", terminal="Terminal",
@@ -291,7 +291,7 @@ S = {
         m_voice_only="Só voz — câmara desligada", m_hands_only="A seguir a mão",
         m_following="A seguir o olhar", m_paused="Em pausa", m_screen="Ecrã", m_precision="Precisão",
         lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
-        m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando", m_signs="Sinais com a mão: 🤙 👍 👎 ✋", m_lips="🤙 Só quando mexo os lábios",
+        m_cmd="Segure o ⌘ direito: um comando, ou pergunte à IA", m_signs="Sinais com a mão: 🤙 👍 👎 ✋", m_lips="🤙 Só quando mexo os lábios",
         m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_head="A cabeça ajuda a mover o ponteiro", m_bold="Seleção de elementos mais ousada", m_hints="Mostrar dicas", m_cursor="Ponteiro segue o olhar",
         m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…", m_quick="Calibração rápida", m_cal="Calibração",
         m_over="Começar do zero", m_erase="Apagar toda a calibração e recomeçar",
@@ -360,7 +360,7 @@ S = {
         demo_on="Modo demo ligado", demo_on_sub="O brilho, a varinha, as dicas e a câmara aparecem nas gravações",
         demo_off="Modo demo desligado", demo_off_sub="As camadas voltam a aparecer só no seu ecrã",
         desk_none="Sem câmara de vista da secretária", desk_none_sub="Use o iPhone como câmara do Mac (Câmara de Continuidade)",
-        m_guide="Guia de gestos", m_coach="Mostrar guia da mão",
+        m_guide="Guia de gestos", m_all="Todos os gestos e comandos de voz…", m_coach="Mostrar guia da mão",
         pose_wand="Varinha", pose_grab="A arrastar", pose_talk="A ouvir", pose_press="Clique… mantenha para arrastar ou falar", pose_pinch="Pinça", pose_palm="Palma aberta", pose_vee="Dois dedos",
         pose_point="A apontar", pose_fist="Punho", pose_call="A falar com a IA", pose_hand="Mão", pose_none="Mão",
         hand_none="Mão fora de vista", hand_ok="A seguir bem",
@@ -1590,6 +1590,7 @@ class MenuController(NSObject):
     def recalibrate_(self, s): self.app.cmd("recalibrate")
     def quickCal_(self, s): self.app.cmd("quick_cal")
     def eraseCal_(self, s): self.app.cmd("erase_cal")
+    def allGestures_(self, s): self.app.cmd("all_gestures")
     def howto_(self, s): self.app.cmd("onboarding")
     def quit_(self, s): self.app.cmd("quit")
 
@@ -1690,6 +1691,8 @@ class MenuBar:
         self.i_coach = add(T("m_coach"), "toggleCoach:", icon="hand.raised.square", indent=1)
         self.i_guide = add(T("m_guide"), icon="list.bullet.rectangle", indent=1)
         sub = submenu(self.i_guide)
+        add(T("m_all"), "allGestures:", icon="macwindow", to=sub)
+        sub.addItem_(NSMenuItem.separatorItem())
         guide = {key: add(T(key), enabled=False, icon=icon, to=sub) for icon, key in (
             ("hand.point.up.left", "g_point"), ("hand.pinch", "g_drag"), ("mic", "g_talk"), ("phone", "g_call"), ("hand.tap", "g_tap"),
             ("hand.raised.fingers.spread", "g_palm"), ("hand.thumbsup", "g_thumb"), ("hand.thumbsdown", "g_down"), ("arrow.up.and.down", "g_vee"), ("chevron.left.chevron.right", "g_flick"),
@@ -1702,7 +1705,6 @@ class MenuBar:
         self.i_ai = add(T("m_ai"), icon="bubble.left.and.text.bubble.right")
         self.ai_menu = submenu(self.i_ai)
         self.ai_shown = None
-        add(T("m_talk"), enabled=False, icon="option", indent=1)
         self.i_cmd = add(T("m_cmd"), enabled=False, icon="command", indent=1)
         self.i_lips = add(T("m_lips"), "toggleLips:", icon="mouth", indent=1)
         line()
@@ -1927,6 +1929,7 @@ class Onboarding:
             "person": ("figure.seated.side.right", ("#0a84ff",)),
             "phone": ("iphone.gen3", ("#0a84ff", "#cfe5ff")),
             "point": ("hand.point.up.left.fill", ("#0a84ff",)),
+            "cam": ("camera.fill", ("#0a84ff",)),
             "chat": ("bubble.left.and.text.bubble.right.fill", ("#0a84ff",)),
             "pinch": ("hand.pinch.fill", ("#30d158",)),
         }.items()}
@@ -1952,6 +1955,17 @@ class Onboarding:
     def update_perms(self):
         js = "window.setPerms && setPerms(" + json.dumps(self.app.permissions()) + ")"
         self.web.evaluateJavaScript_completionHandler_(js, None)
+
+    def tell(self, name, *args):
+        js = f"window.{name} && {name}({', '.join(json.dumps(a) for a in args)})"
+        self.web.evaluateJavaScript_completionHandler_(js, None)
+
+    def on_screen(self, r, main_h):
+        """[x, y, w, h] in the page -> on screen, from the top left."""
+        if not r:
+            return None
+        f = self.win.frame()
+        return [f.origin.x + r[0], main_h - f.origin.y - f.size.height + r[1], r[2], r[3]]
 
     def close(self):
         self.win.orderOut_(None)

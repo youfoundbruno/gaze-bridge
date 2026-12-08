@@ -9,8 +9,8 @@ runs on your Mac: no video or audio leaves it, unless you choose an online servi
 
 | Eyes + voice | Hands: the wand |
 |---|---|
-| ![Look at something, hold ⌥ and talk](docs/demo-gaze.gif) | ![Point to drive the pointer, pinch to click, hold to drag](docs/demo-wand.gif) |
-| A soft glow follows your gaze and snaps onto the window or element you settle on. Hold **right ⌥** to ask your AI about it, or **right ⌘** for a command. | Point with your index finger: the pointer follows your hand over every display. A quick pinch clicks; pinch and hold 1 s to drag. |
+| ![Look at something, hold ⌘ and talk](docs/demo-gaze.gif) | ![Point to drive the pointer, pinch to click, hold to drag](docs/demo-wand.gif) |
+| A soft glow follows your gaze and snaps onto the window or element you settle on. Hold **right ⌘** and talk: a command is done, anything else goes to your AI. | Point with your index finger: the pointer follows your hand over every display. A quick pinch clicks; pinch and hold 1 s to drag. |
 
 <sub>The demos are illustrations drawn in the app's own visual style (`docs/make_demo.py`).
 To record the real thing, turn on **Demo Mode (Show in Recordings)** in the menu bar.</sub>
@@ -25,12 +25,12 @@ To record the real thing, turn on **Demo Mode (Show in Recordings)** in the menu
   off too, and your voice goes by the keyboard and the mouse: hold right ⌘ to write in the
   field you're in, or to ask your AI about the window under the pointer.
 - **Talk to the AI you choose** — Claude, ChatGPT, Codex, Cursor, Antigravity, Grok, T3 Code
-  and others, or a tool running in Terminal or iTerm such as Claude Code or Codex. Hold right ⌥, speak (any language, transcribed on-device
+  and others, or a tool running in Terminal or iTerm such as Claude Code or Codex. Hold right ⌘ or show 🤙, speak (any language, transcribed on-device
   with Whisper on MLX), let go: it gets your words plus what you were looking at
   (app, window, element, text, URL and a marked screenshot).
 - **Voice commands** — hold right ⌘: "click", "double click", "scroll down", "focus",
-  "type …", "send", "pin". Say it your own way ("get rid of this email") and your AI works
-  out what to do, then asks you before it clicks or writes.
+  "type …", "send", "pin". In a text field, anything else you say is written there. Say
+  "open the second link" and your AI works out what to click, then asks you first.
 - **Hand Control** — the wand (point, pinch to click, hold to drag, even files between
   screens or onto your iPhone), V-sign scroll, open palm to pause, thumbs up for Return, pinch and hold a text field to dictate into it,
   swipe to switch Spaces, and **air writing** (hold right ⇧ and write with your finger).
@@ -263,15 +263,15 @@ by how they're arranged in System Settings. No screenshot? The pill says why: ma
 
 Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows whether it can see you, which screen you're looking at and how precise it is right now. **Talk to …** picks your AI. **Eye Control** and **Hand Control** are the two main switches, and each shows its options only while it's on. **Camera**, **Microphone** and **Show Hints** are always there, under **Settings**. Anything not proven yet is under **Experimental**: bolder selection, pointer and scrolling by gaze, air writing, iPhone features, Desk View, Demo Mode and the MCP setup.
 
-- **First launch** opens a short welcome guide: what it does, precision levels, the two keys, permissions asked one by one (required and optional, with live status), the AI apps found on your Mac (click the one to use), and calibration. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`.
+- **First launch** opens a short welcome guide: the two ways to control your Mac and why each permission is needed, the permissions one by one with live status, a practice page (point at dots, pinch a button, say your name, 👍), the AI you want to talk to (with links to get one if you have none) and, if you like, calibration for Eye Control. Reopen it from the menu ("How Gaze Bridge Works…") or with `--onboarding`. Menu → Hand Control → **Gesture Guide → All Gestures and Voice Commands…** lists everything.
 - **Status pills** are Liquid Glass capsules at the top of the screen you're looking at. They show listening (with a live level meter), transcribing, sent, command done, and not precise enough. Position hints ("Come a little closer") appear just below them.
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to your AI.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
 - **Turn Off Camera:** the item just under the status line releases the camera (its light goes off): no tracking, glow or gestures. The voice keys keep working, by keyboard and mouse (the same when Eye and Hand Control are both off):
-  - **hold right ⌘ in a text field** and what you say is written there. Return is never pressed, no screenshot is taken, and password fields are left alone;
+  - **hold right ⌘ in a text field** and what you say is written there, as with the camera on. No screenshot is taken, and password fields are left alone;
   - **hold right ⌘ anywhere else** and your AI gets what you say with a picture of the window under the mouse pointer. Only "click", "double click", "scroll up", "scroll down" and "focus", said just like that, are done on the spot;
-  - **hold right ⌥** to ask about what's under the pointer, also while you're in a text field.
+  - **start with “ask Claude”** (or your AI's name) to ask from inside a text field.
 
   The camera stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -sK ~/.gaze-bridge/key 'localhost:47800/menu?cmd=stop'` toggles it.
 - **Open at Login** (app only): starts Gaze Bridge when you log in. Off until you turn it on, at the end of the guide or in the menu.
@@ -303,7 +303,7 @@ All of these use the same webcam and stay on your Mac.
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - **two fingers ✌️ flicked sideways** go back (left) or forward (right), in browsers, Finder and other apps with a Back menu item;
   - an **open hand** ✋ held still for a second, fingers up, pauses eye and hand tracking. The same again resumes;
-  - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, like holding right ⌥. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it. In a noisy place, menu → **🤙 Only When My Lips Move** (off by default) uses only sound from around the moments your lips move, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used;
+  - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, also while you're in a text field. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it. In a noisy place, menu → **🤙 Only When My Lips Move** (off by default) uses only sound from around the moments your lips move, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used;
   - a **thumbs up** 👍 says yes to a question on screen. Otherwise it goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
   - a **thumbs down** 👎 held for a moment says no to a question on screen. Otherwise it undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
   - an **open hand** held up, then **swiped left or right**, changes desktop (Space), in the same direction as on your trackpad: to the left brings the desktop on the right. With no desktop on that side, it says so.
@@ -340,7 +340,7 @@ something without naming it.
 
 ## Look and talk (push-to-talk)
 
-**Hold Right Option** while looking at something, and speak in Portuguese, English or
+**Hold Right Command** while looking at something, and speak in Portuguese, English or
 any other language. Let go when you're done. The tracker then:
 1. captures a close-up of where you were looking, plus the whole screen, both marked
    with a red ring;
@@ -359,9 +359,11 @@ The message includes the app, window, element, URL and nearby text.
 
 | | |
 |---|---|
-| **Hold Right Command** | Say a short command about what you're looking at: "clica / click", "clique duplo / double click", "desce / scroll down" (add "muito" or "a lot" for more), "sobe / up", "foca / focus" (bring that window forward), "escreve … / type …", "envia / send" (presses Return), "marca / pin", "recentrar", "recalibrar". |
-| **…or say it your own way** | "Get rid of this email", "procura faturas de novembro". Your AI picks the button or writes the text, and a pill shows what it wants to do. **Tap Right Command** (or hold it and say "yes / sim") to go ahead; ignore it and nothing happens. Scrolling and focusing happen at once. It takes a few seconds, and needs Claude Code or Codex installed and signed in; other AIs get your request as a message. |
-| **Press any other key while holding** | Cancels, so shortcuts like ⌥E keep working. |
+| **Hold Right Command** | First it checks for a command about what you're looking at: "clica / click", "clique duplo / double click", "desce / scroll down" (add "muito" or "a lot" for more), "sobe / up", "foca / focus" (bring that window forward), "escreve … / type …", "envia / send" (presses Return), "marca / pin", "recentrar", "recalibrar". |
+| **…in a text field** | Anything else you say is written there. Return is only pressed when you say "envia / send". Password fields are left alone. "Ask Claude …" asks your AI instead. While you point with the wand, it's about what you point at, not the field. |
+| **…anywhere else** | Your AI gets it, with a screenshot of what you mean. |
+| **…or something to do** | Outside a text field, a request that starts like an action ("open the second link", "arquiva este email"): your AI picks the button or writes the text, and a pill shows what it wants to do. **Tap Right Command** (or hold it and say "yes / sim", or show 👍) to go ahead; ignore it and nothing happens. It takes a few seconds, and needs Claude Code or Codex installed and signed in; other AIs get your request as a message. |
+| **Press any other key while holding** | Cancels, so shortcuts like ⌘C keep working. |
 | **Say "cancelar / cancel"** | Sends nothing. |
 
 - **Status pill:** shows Listening, transcribing, sent or not understood at the top of
@@ -385,7 +387,7 @@ The message includes the app, window, element, URL and nearby text.
 - **Microphone:** choose it in the menu bar (**Microphone**). Automatic uses the one from System
   Settings, and skips virtual microphones, and Bluetooth ones while there is another.
 - Useful options: `--no-auto-send` (paste so you can review, then say "envia"),
-  `--ask-key fn`, `--target-app <bundle id>` (an app that isn't in the menu's Talk to list),
+  `--ask-key right_option` (a second key that always asks your AI, never a command), `--target-app <bundle id>` (an app that isn't in the menu's Talk to list),
   `--no-voice`.
 - **Starting by voice instead of a key:** add a Voice Control phrase (for example "hey
   Claude") that runs a Shortcut with `curl -sK ~/.gaze-bridge/key localhost:47800/ask`. It then listens

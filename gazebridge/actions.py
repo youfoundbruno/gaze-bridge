@@ -70,9 +70,19 @@ SAID = ["click", "double click", "scroll down", "scroll up", "focus", "pin", "se
 CONFIRM_S = 12
 
 
+# "write me a summary", "type of plant?": for your AI, not words to type
+WRITE_FOR_ME = re.compile(r"^(?:type of\b|(?:write|escrev\w+) (?:me|us|a|an|the|some|about|something|um|uma|uns|umas|o|os|as|sobre|algo)\b)")
+# Starts like something to do on screen: your AI works out what, and asks before it clicks.
+TO_DO = re.compile(r"^(?:please |por favor )?(?:click|double click|press|tap|open|close|select|choose|tick|untick|check the|archive|delete|"
+                   r"scroll|switch to|go to|clica|clique|carrega|abre|abra|fecha|feche|seleciona|escolhe|arquiva|apaga|desce|sobe|muda para|vai para)\b")
+_AIS = r"(?:ai|ia|claude|cloud|chat ?gpt|gemini|grok|codex|cursor)"
+# "Ask Claude …": for your AI, whatever you're in
+ASK_AI = re.compile(rf"^(?:(?:ask|hey) (?:the |my )?|(?:pergunta|pergunte|perguntar) (?:a minha |ao |a |o )?){_AIS}\b")
+
+
 def quick_command(t: str) -> str | None:
     if re.match(COMMANDS[0][1], t):      # "type …": the words themselves, no AI needed
-        return "type"
+        return None if WRITE_FOR_ME.match(t) else "type"
     return next((name for name, rx in QUICK if re.fullmatch(rx + _TAIL, t)), None)
 
 
@@ -133,8 +143,8 @@ class VoiceController:
     def begin(self, mode: str, until_silence=False, lips=None, hand=False):
         """lips: the camera watches your mouth, and only what you say yourself counts.
         hand: started by the call sign.
-        mode "mouse" (the command key while the camera is off): what you say goes into the text
-        field you're in; with none, to your AI with the window under the mouse."""
+        The command key: a command, else into the text field you're in, else to your AI.
+        mode "mouse" is that key while the camera is off: your AI gets the window under the mouse."""
         if not self.model_ready:            # the first start downloads it: don't act on this minutes later
             threading.Thread(target=self.warm_up, daemon=True).start()
             self.hud("model_loading")
@@ -158,7 +168,10 @@ class VoiceController:
             elif mode == "mouse":
                 level = "window"
             self.st.ui_queue.put(("lock", True))      # freeze the selection while you speak
-            self.snapshot = {"x": gx, "y": gy, "level": level, "selection": sel,
+            whole = self.st.facing() if mode == "command" and not (self.st.eyes_on or self.st.wand_on()) else None
+            # in a text field, what you say is written there; not while you point or a list is up
+            into = mode == "mouse" or (mode == "command" and self.st.choice is None and not self.st.wand_on())
+            self.snapshot = {"into": into, "facing": whole, "x": gx, "y": gy, "level": level, "selection": sel,
                              "radius": self.st.conf.radius, "pointer": self.st.pointer_mode(), "display": face, "front": macos.frontmost_app(),
                              "ready": threading.Event(), "known": threading.Event()}
             threading.Thread(target=self._capture, args=(self.snapshot, mode), daemon=True).start()
@@ -239,9 +252,11 @@ class VoiceController:
                 return
             if mode == "command" and self.mode == "mouse":       # the same key
                 mode = "mouse"
-            if mode == "mouse":             # before any of it is turned into text
-                c = self.snapshot.get("field", {}) if self.snapshot["known"].wait(9) else {"error": "slow"}
-                if c.get("kind") == "secret" or c.get("error"):
+            if self.snapshot["into"]:       # before any of it is turned into text
+                if not self.snapshot["known"].wait(9):
+                    self.snapshot["field"] = {"error": "slow"}
+                c = self.snapshot.get("field", {})
+                if c.get("kind") == "secret" or (c.get("error") and mode == "mouse"):
                     return self.hud("no_password" if c.get("kind") else "error")
             sound("Pop")
             if self.lips is not None and len(audio):
@@ -271,8 +286,8 @@ class VoiceController:
                 self._choose(text)
             elif mode == "mouse":
                 self._write_or_ask(text, lang)
-            else:
-                self._run_command(text)
+            elif not self._in_field(text, lang):
+                self._run_command(text, lang)
         except Failed as e:
             sound("Basso")
             self.hud("stt_" + e.kind)
@@ -303,46 +318,65 @@ class VoiceController:
             except Exception as e:
                 self.log(f"screenshot ({name}) failed:", repr(e))
         try:
-            if mode == "mouse":
-                snap["field"] = c = self.ax.call({"cmd": "focused"})
+            if snap.get("into") and not snap["known"].is_set():
+                own = self.st.try_field                             # the welcome guide's: we can't ask our own window
+                snap["field"] = c = dict(kind="text", frame=own, practice=True) if own else self.ax.call({"cmd": "focused"})
                 snap["known"].set()
                 self._started.wait(10)
+                if c.get("error") and mode == "command":            # a command still works, nothing else is done
+                    c = {}
                 if c.get("kind") == "secret" or c.get("error"):     # never guess: it could be a password
                     if self.snapshot is snap and self._recording:   # else end() says it
                         self.cancel(quiet=True)
                         self.hud("no_password" if c.get("kind") else "error")
                     return snap["ready"].set()
-                if self.snapshot is snap and self._recording:
+                if self.snapshot is snap and self._recording and (c or mode == "mouse"):
                     self.st.ui_queue.put(("field", c) if c else ("ripple", (x, y, "#ff453a")))
                     self.hud("listening", mode="field" if c else "window")
                 if c or snap.get("cancelled"):                      # no screenshot for this
                     return snap["ready"].set()
             sel = snap.get("selection")
             snap["info"] = (sel[2] if sel and sel[2] else None) or self.ax.element_at(x, y) or {}
-            if mode in ("claude", "mouse"):
+            if mode in ("claude", "mouse") or (mode == "command" and self.st.choice is None):
+                only = mode == "mouse" or snap.get("only_window")
+                if snap.get("facing"):
+                    level = "screen"
                 self.shots.mkdir(parents=True, exist_ok=True)
                 macos.tidy(self.shots, 7)
                 stamp = time.strftime("%Y%m%d-%H%M%S")
                 if not permissions.allowed("screen"):
                     permissions.look_again()              # allowed since the app started?
-                d = snap.get("display") or macos.display_at(x, y, self.st.displays) or self.st.displays[0]
+                d = snap.get("display") or snap.get("facing") or macos.display_at(x, y, self.st.displays) or self.st.displays[0]
                 if level in ("element", "window"):
                     shot("zoom" if level == "element" else "window", lambda: self.take_crop(
                         self.st, x, y, snap["info"], f"ask-{stamp}-{'zoom' if level == 'element' else 'window'}", level))
-                if not (mode == "mouse" and snap.get("window")):      # then only that window goes
+                if not (only and snap.get("window")):      # then only that window goes
                     shot("full", lambda: macos.capture_display(d, str(self.shots / f"ask-{stamp}-full.png"),
                                                                mark=(x, y) if level in ("element", "window") else None))
-                if not (snap.get("full") or mode == "mouse" and snap.get("window")):
+                if not (snap.get("full") or only and snap.get("window")):
                     snap["no_shot"] = "no_shot_failed" if permissions.allowed("screen") else "no_shot"
                     self.log("no screenshot:", "it failed" if permissions.allowed("screen") else "Screen Recording isn't allowed")
                 snap["screen_name"] = "MacBook screen" if d["main"] else "external screen"
-                with self.st.lock:   # also make it the pinned target for get_gaze_target
-                    self.st.pin = dict(x=round(x), y=round(y), t_start=time.time(), t_end=time.time(),
-                                       pinned=True, crop=snap.get("zoom") or snap.get("window") or snap.get("full"),
-                                       gaze_level=level, **snap["info"])
+                if mode != "command":
+                    self._pin(snap)
         except Exception as e:
             self.log("capture error:", repr(e))
         snap["ready"].set()
+
+    def _pin(self, snap):
+        """What you sent is also the target for get_gaze_target."""
+        with self.st.lock:
+            self.st.pin = dict(x=round(snap["x"]), y=round(snap["y"]), t_start=time.time(), t_end=time.time(),
+                               pinned=True, crop=snap.get("zoom") or snap.get("window") or snap.get("full"),
+                               gaze_level=snap["level"], **(snap.get("info") or {}))
+
+    def _to_ai(self, text, lang, snap):
+        """Not a command: your AI gets it, with the screen as it was when you started talking."""
+        if snap.get("facing"):
+            snap.update(level="screen", display=snap["facing"])
+        snap["ready"].wait(6)
+        self._pin(snap)
+        self._send(text, lang)
 
     # ------------------------------------------------------------- the AI you talk to
     def compose(self, text, lang, snap) -> str:
@@ -456,17 +490,44 @@ class VoiceController:
         self.hud("sent" if send else "pasted", text=text, no_shot=snap.get("no_shot"))
         self.log(f"{'sent to' if send else 'pasted, not sent:'} {who.name} in {tty}")
 
+    def _in_field(self, text, lang) -> bool:
+        """Writes it into the text field you're in. False if you aren't in one, or it's a
+        command: "send", "scroll down"… "Ask Claude …" asks instead."""
+        snap, t = self.snapshot, normalize(text)
+        c = snap.get("field")
+        if not c:
+            return False
+        action = quick_command(t)
+        if action in ("click", "double", "scroll_down", "scroll_up", "focus", "send") or (self._pending and t in YES):
+            self._run_command(text, lang)
+            return True
+        if c.get("error"):
+            self.hud("error")
+            return True
+        if action == "type":
+            text = text.split(None, 1)[1] if " " in text.strip() else text
+        if c.get("practice"):
+            self.control = c
+            self._dictate(text)
+            return True
+        now = self.ax.call({"cmd": "focused"})
+        if now.get("kind") == "secret":
+            self.hud("no_password")
+        elif self.st.ai is not None and ASK_AI.match(t):
+            snap["only_window"] = self.mode == "mouse"
+            self._capture(snap, "claude")
+            self._to_ai(text, lang, snap)
+        elif now.get("kind") != "text" or now.get("pid") != c.get("pid"):
+            self._not_sent(text, "you left the text field")
+        else:
+            self._dictate(text, now)
+        return True
+
     def _write_or_ask(self, text, lang):
         """The command key with the camera off: into the field you're in, or to your AI."""
         snap = self.snapshot
-        c = snap["field"]
-        if c:
-            now = self.ax.call({"cmd": "focused"})
-            if now.get("kind") == "secret":
-                return self.hud("no_password")
-            if now.get("kind") != "text" or now.get("pid") != c.get("pid"):
-                return self._not_sent(text, "you left the text field")
-            return self._dictate(text, now)
+        if self._in_field(text, lang):
+            return
         t = normalize(text)
         from . import iphone
         if iphone.is_front() or (re.match(PHONE_OPEN, t) and re.search(PHONE + r"$", t)):
@@ -482,6 +543,10 @@ class VoiceController:
     def _dictate(self, text, c=None):
         """Write what was said into the text field the wand is holding, or the one given.
         Never presses Return."""
+        if c is None and (self.control or {}).get("practice"):       # the welcome guide's own field
+            self._typed_in = None
+            self.st.ui_queue.put(("onboard", {"action": "heard", "text": ai.plain(text).strip(" .")}))
+            return self.hud("typed", text=text)
         snap = self.snapshot
         snap["ready"].wait(3)
         app = c["bundle_id"] if c else (snap.get("info") or {}).get("bundle_id")
@@ -592,7 +657,8 @@ class VoiceController:
             return "iPhone Mirroring"
         return None
 
-    def _run_command(self, text):
+    def _run_command(self, text, lang=None):
+        """A command is done at once. Anything else goes to your AI."""
         snap = self.snapshot
         snap["ready"].wait(3)
         x, y, level = snap["x"], snap["y"], snap["level"]
@@ -614,16 +680,11 @@ class VoiceController:
             self._pending = None
         action = quick_command(t)
         if action is None and self.st.ai is not None:
-            if self._ask_ai(text, snap):
-                return
-        if action is None and (self.st.ai is None or len(t.split()) <= 4):
-            # no AI, or it didn't answer: look for a keyword, in short phrases only. "Don't click"
-            # isn't a click, and when the AI failed nothing is clicked or typed on a guess.
+            if self.st.ai.brain and TO_DO.match(t) and len(t.split()) <= 14 and not text.rstrip().endswith("?"):
+                return self._ask_ai(text, lang, snap)
+            return self._to_ai(text, lang, snap)
+        if action is None and not WRITE_FOR_ME.match(t):      # no AI: look for a keyword. "Don't click" isn't a click
             action = None if NEGATED.search(t) else next((name for name, rx in COMMANDS if re.search(rx, t)), None)
-            if self.st.ai is not None and action not in ("scroll_down", "scroll_up", "focus", "pin"):
-                action = None
-        if action is None and self.st.ai is not None:
-            return              # why the AI couldn't answer is already on screen
         result = None
         need = {"click": "element", "double": "element", "scroll_down": "window", "scroll_up": "window",
                 "focus": "window"}.get(action)
@@ -686,14 +747,10 @@ class VoiceController:
             self.hud("not_understood", text=text)
 
     # ------------------------------------------------------------- vague requests
-    def _ask_ai(self, text, snap) -> bool:
-        """Let the chosen AI work out what to do. Returns False if it couldn't be asked."""
+    def _ask_ai(self, text, lang, snap):
+        """Let the chosen AI work out what to do. If it can't, it gets the request as a message."""
         who = self.st.ai
         x, y = snap["x"], snap["y"]
-        if not who.brain:       # it can't be asked quietly: hand it the request as a message
-            self._capture(snap, "claude")
-            self._send(text, None)
-            return True
         self.hud("thinking")
         info = snap.get("info") or {}
         found = self.ax.call({"cmd": "elements", "x": x, "y": y}, 6.0)
@@ -706,13 +763,11 @@ class VoiceController:
             plan = ai.understand(who.brain, text, screen)
         except ai.BrainError as e:
             self.log(f"{who.name} couldn't work out the command:", e)
-            self.hud("ai_failed", text=str(e))
-            return False
+            return self._to_ai(text, lang, snap)
         self.log(f"{who.name} ({time.time() - t0:.1f}s): {plan['action']}")
         act, el = plan["action"], els.get(plan["element"])
         if act == "ask":
-            self._capture(snap, "claude")
-            self._send(text, None)
+            self._to_ai(text, lang, snap)
         elif act in ("click", "double_click") and el:
             self._confirm_first("confirm_click", el["name"] or el["role"], el,
                                 lambda: self._use(found["batch"], el["n"], act))
@@ -732,9 +787,7 @@ class VoiceController:
             self.make_pin(self.st)
             self.hud("done")
         else:
-            sound("Basso")
-            self.hud("not_understood", text=text)
-        return True
+            self._to_ai(text, lang, snap)
 
     @staticmethod
     def _inside(e, x, y):
