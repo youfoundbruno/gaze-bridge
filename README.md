@@ -64,10 +64,10 @@ Each sign counts once: lower your hand before you repeat it. [Every detail](#han
 
 ## Install
 
-You need a Mac with **Apple Silicon** (M1 or later), **macOS 14** or later and about **2.5 GB** free (the app takes 1.7 GB).
+You need a Mac with **Apple Silicon** (M1 or later), **macOS 14** or later and about **1 GB** free (the app takes 0.7 GB).
 Before macOS 26, the speech model is another 1.6 GB, downloaded on first use. The built-in camera is enough, and voice only needs none.
 
-1. Download the `.dmg` from the **[latest release](https://github.com/youfoundbruno/gaze-bridge/releases/latest)** (about 460 MB).
+1. Download the `.dmg` from the **[latest release](https://github.com/youfoundbruno/gaze-bridge/releases/latest)** (about 160 MB).
 2. Open it and double-click the eye. It copies itself to Applications, opens and ejects the download.
 
 **Or paste this in Terminal.** It downloads the latest release and starts the same installer:

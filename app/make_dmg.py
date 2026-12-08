@@ -225,7 +225,7 @@ def build(app, out):
             # by device: the volume can be gone while the disk under it is still closing
             insist("hdiutil", "detach", device, gone=device)
         out.unlink(missing_ok=True)
-        insist("hdiutil", "convert", draft, "-format", "ULFO", "-ov", "-o", out)
+        insist("hdiutil", "convert", draft, "-format", "ULMO", "-ov", "-o", out)
     print(f"Disk image: {out} ({out.stat().st_size / 1e6:.0f} MB)")
 
 

@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Build "Gaze Bridge.app": a self-contained menu bar app with its own Python 3.11,
-# every library from .venv and the hand/face models. Run ./setup.sh once first.
+# the libraries it uses (app/slim.py drops the rest) and the hand/face models.
+# Run ./setup.sh once first.
 #
 #   app/build.sh             -> build/Gaze Bridge.app
 #   app/build.sh --install   -> also copy it to /Applications
@@ -64,6 +65,7 @@ rsync -a --delete \
 mkdir -p "$PY/lib/python3.11/site-packages"
 echo "• Libraries"
 rsync -a --exclude '_virtualenv*' .venv/lib/python3.11/site-packages/ "$PY/lib/python3.11/site-packages/"
+.venv/bin/python app/slim.py "$PY/lib/python3.11/site-packages"
 echo "• Gaze Bridge"
 rsync -a --exclude '__pycache__' gazebridge models "$C/Resources/app/"
 # the bundled interpreter announces itself as Gaze Bridge and never shows in the Dock
