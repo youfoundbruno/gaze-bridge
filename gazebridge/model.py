@@ -194,6 +194,9 @@ class Fixation:
     pinned: bool = False
     level: str = "element"          # how precise the gaze was: element / window / screen
     radius: float | None = None     # estimated gaze uncertainty (pt)
+    looked: tuple | None = None     # where it was last looked up
+    looking: bool = False           # being looked up right now
+    steered: bool = False           # moved with the head since it began
 
     @property
     def duration(self) -> float:
@@ -376,6 +379,21 @@ class ScreenClassifier:
         return self.ids[best]
 
 
+def faced(x, displays) -> dict:
+    """The display your face points at, without any calibration: the camera sits on top of the
+    built-in screen (or the main one), the others are where System Settings has them, about
+    60 cm away, and the head does roughly 60% of the turning."""
+    cam = next((d for d in displays if d.get("builtin")), None) or next((d for d in displays if d["main"]), displays[0])
+    right, down = np.degrees([-x[4], x[5]])
+
+    def off(d):
+        cm = (cam["pt_per_cm"] + d["pt_per_cm"]) / 2
+        dx = (d["x"] + d["w"] / 2 - cam["x"] - cam["w"] / 2) / cm
+        dy = (d["y"] + d["h"] / 2 - cam["y"]) / cm
+        return math.hypot(0.6 * math.degrees(math.atan2(dx, 60)) - right, 0.7 * (0.6 * math.degrees(math.atan2(dy, 60)) - down))
+    return min(displays, key=off)
+
+
 class ScreenModel:
     def __init__(self, idx, alpha, display_id):
         self.idx, self.alpha, self.display_id = idx, alpha, display_id
@@ -556,62 +574,111 @@ class MultiScreenModel:
 
 
 class HeadRefine:
-    """Eyes for the coarse jump, head for the fine position.
+    """Eyes for the coarse jump, head for the last bit.
 
-    While your eyes stay roughly in the same area, the pointer is anchored there and
-    small head rotations move it (like macOS Head Pointer) — eye-tracker noise is
-    ignored. A clear, sustained eye movement elsewhere re-anchors it. The anchor
-    also drifts slowly toward the eye estimate so it can't wander off.
+    While your eyes stay in about the same area the pointer rests there, so eye-tracker
+    noise doesn't shake it. Not quite on the spot? Keep looking at it and turn your head a
+    little that way: the pointer follows your nose, and stays where you put it until you
+    look somewhere else.
 
-    The head->screen gain (points per radian, with sign) is learned online from how
-    the eye estimate moves when your head turns."""
+    Turning your head also moves the eye estimate, though you still look at the same thing.
+    That part is taken out again (`leak`), or it would pull the pointer back."""
 
-    def __init__(self, jump=170.0, frames=4, gain=1.0, follow=0.02,
-                 kx=-1800.0, ky=-1500.0, kmin=600.0, kmax=4000.0):
-        self.jump, self.frames, self.gain, self.follow = jump, frames, gain, follow
-        self.kx, self.ky, self.kmin, self.kmax = kx, ky, kmin, kmax
-        self.anchor = self.head0 = self.prev = None
-        self.far = 0
-        self.sxy = np.zeros(2)
-        self.sxx = np.zeros(2)
+    EYE_PT = 50.0                       # pt per degree: the most a head turn alone can move the eye estimate
+    SLOW, FAST = (3.0, 28.0), (12.0, 42.0)      # (degrees per second, pt per degree): slow is precise
+    TOO_FAST = 17.0                     # degrees per second: nodding or looking away, not steering
+    START, AGAIN = 0.7, 0.35            # degrees before it counts; less just after, for the finishing touch
+    FAR = 400.0                         # pt it can be moved away from where the eyes seem to be
+    ARRIVE_S, DRIFT_S = 0.9, 1.65       # the smoothed eye estimate needs a moment to get there
+    KEEP_S, HELD_S = 1.2, 5.0           # where you put it, it stays
 
-    def _learn(self, g, head):
-        if self.prev is not None:
-            dg = np.asarray(g) - self.prev[0]
-            dh = np.asarray(head) - self.prev[1]
-            self.sxy = self.sxy * 0.997 + dg * dh
-            self.sxx = self.sxx * 0.997 + dh * dh
-            for i in (0, 1):
-                if self.sxx[i] > 0.004:     # enough head movement seen to trust the estimate
-                    k = self.sxy[i] / self.sxx[i]
-                    k = math.copysign(min(max(abs(k), self.kmin), self.kmax), k)
-                    if i == 0:
-                        self.kx = k
-                    else:
-                        self.ky = k
-        self.prev = (np.asarray(g, float), np.asarray(head, float))
+    def __init__(self, jump=170.0, gain=1.0):
+        self.jump, self.gain, self.on = jump, gain, True
+        self.steering = False
+        self.reset()
 
     def reset(self):
-        self.anchor = None
+        self.again = True               # start over with the next picture (called from another thread)
 
-    def update(self, g, yaw, pitch):
-        head = (yaw, pitch)
-        self._learn(g, head)
-        g = np.asarray(g, float)
-        if self.anchor is None:
-            self.anchor, self.head0 = g.copy(), np.asarray(head, float)
+    def _land(self, g, t):
+        self.base, self.off, self.leak = g.copy(), np.zeros(2), np.zeros(2)
+        self.landed, self.far, self.budget = t, None, 0.0
+        self.ready = self.steering = False      # the head often follows the eyes: wait until it rests
+        self.stopped, self.speed = -1e9, 0.0
+
+    def update(self, g, yaw, pitch, t, box=None):
+        """g: the smoothed eye estimate. box: the screen it's on, (x, y, w, h)."""
+        g, angle = np.asarray(g, float), np.degrees([-yaw, pitch])      # to your right, down
+        if self.again or box != self.box or not 0 <= t - self.t < 0.7:
+            self.again, self.smooth = False, OneEuro(1.5, 0.3)
+            self.head = self.rest = self.smooth(angle, t)
+            self.g, self.t, self.box, self.path = g, t, box, [(t, self.head)]
+            self._land(g, t)
             return g
-        d = np.asarray(head) - self.head0
-        pos = self.anchor + self.gain * np.array([self.kx * d[0], self.ky * d[1]])
-        if np.hypot(*(g - pos)) > self.jump:
-            self.far += 1
-            if self.far >= self.frames:          # you looked somewhere else: jump there
-                self.anchor, self.head0, self.far = g.copy(), np.asarray(head, float), 0
+        dt = max(t - self.t, 1e-3)
+        head = self.smooth(angle, t)
+        step, dg = head - self.head, g - self.g
+        self.head, self.g, self.t = head, g, t
+        self.path.append((t, head))
+        while t - self.path[0][0] > 0.3 and len(self.path) > 2:
+            self.path.pop(0)
+        self.speed += (1 - math.exp(-dt / 0.06)) * (float(np.hypot(*step)) / dt - self.speed)
+        self._steer(head, step, float(np.hypot(*np.ptp([h for _, h in self.path], axis=0))), t, dt)
+
+        self.budget *= math.exp(-dt / 0.5)
+        n = float(np.hypot(*dg))
+        if self.budget > 1 and n > 0:
+            take = min(n, self.budget)
+            self.leak = self.leak + dg * take / n
+            self.budget -= take
+        eye = g - self.leak
+        if np.hypot(*(eye - self.base)) > self.jump:
+            self.far = t if self.far is None else self.far
+            if t - self.far >= 0.1:             # you looked somewhere else: go there
+                self._land(g, t)
                 return g
         else:
-            self.far = 0
-            self.anchor += self.follow * (g - pos)
+            self.far = None
+            if t - self.stopped < self.KEEP_S:  # you put it there; the late part of the eye estimate isn't a look
+                if np.hypot(*(eye - self.base)) < self.jump / 2:
+                    self.leak = self.leak + (1 - math.exp(-dt / 0.3)) * (eye - self.base)
+            elif not self.steering:
+                slow = 0.1 if t - self.landed < self.ARRIVE_S else self.HELD_S if np.hypot(*self.off) > 15 else self.DRIFT_S
+                self.base = self.base + (1 - math.exp(-dt / slow)) * (eye - self.base)
+        n = float(np.hypot(*self.off))
+        if n > self.FAR:
+            self.off = self.off * self.FAR / n
+        pos = self.base + self.off
+        if box is not None:                     # pushed against the edge: come back at once
+            pos = np.clip(pos, (box[0], box[1]), (box[0] + box[2] - 1, box[1] + box[3] - 1))
+            self.off = pos - self.base
         return pos
+
+    def _steer(self, head, step, moved, t, dt):
+        """Steering is slow and goes one way. A nod or a shake is quick, or comes back: it
+        doesn't count, and what it already did is undone."""
+        if self.steering:
+            self.way += float(np.hypot(*step))
+        if not self.on or self.speed > self.TOO_FAST or (
+                self.steering and self.way > 5 and self.way > 4 * np.hypot(*(head - self.start[2]))):
+            if self.steering:
+                self.off = self.start[0] if t - self.start[1] < 1.5 else self.off
+                self.stopped = t
+            self.ready = self.steering = False
+        if not self.ready:
+            self.rest = head
+            self.ready = self.on and t - self.landed > 0.3 and t - self.path[0][0] > 0.2 and moved < 0.6
+            return
+        if not self.steering:
+            if np.hypot(*(head - self.rest)) < (self.AGAIN if t - self.stopped < 2 else self.START):
+                self.rest = self.rest + (1 - math.exp(-dt / 1.5)) * (head - self.rest)      # slow changes of posture
+                return
+            self.steering, self.way, self.start = True, 0.0, (self.off, t, self.rest)
+        (v0, k0), (v1, k1) = self.SLOW, self.FAST
+        self.off = self.off + self.gain * np.interp(self.speed, (v0, v1), (k0, k1)) * step
+        self.budget += self.EYE_PT * float(np.hypot(*step))
+        if moved < 0.2 and t - self.path[0][0] > 0.2:
+            self.steering, self.rest, self.stopped = False, head, t
 
 
 class HeadPointer:

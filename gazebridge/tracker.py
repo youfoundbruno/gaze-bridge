@@ -36,7 +36,7 @@ from .conditions import Conditions, judge, measure
 from .confidence import Confidence
 from .hands import PhoneGlance
 from .lips import Lips
-from .model import (MAX_SPOTS, SAME_SPOT_CM, FixationDetector, HeadPointer, HeadRefine, MultiScreenModel,
+from .model import (faced, MAX_SPOTS, SAME_SPOT_CM, FixationDetector, HeadPointer, HeadRefine, MultiScreenModel,
                     OneEuro, features, stance, stances_apart)
 
 HOME = Path(os.environ.get("GAZE_BRIDGE_HOME", Path.home() / ".gaze-bridge"))
@@ -126,7 +126,8 @@ class State:
         self.displays = macos.displays()
         self.asking = False            # the call sign is up and being recorded
         self.lips = Lips()
-        self.lip_check = True          # with the call sign, only sound from when your lips move counts
+        self.keys_on = lambda: False   # the keys you hold or tap work
+        self.lip_check = False         # with the call sign, only sound from when your lips move counts
         self.undo = (0.0, None)        # when Gaze Bridge last changed a control, and in which app
         self.bounds: dict = {}         # display id -> (x, y, w, h) the saved dots belong to
         self.calibrating = False
@@ -143,6 +144,7 @@ class State:
         self.click_Y: collections.deque = collections.deque(maxlen=60)
         self.click_D: collections.deque = collections.deque(maxlen=60)
         self.screen = None             # display id you're looking at
+        self.head = (0.0, None)        # when the camera last saw your face, and how you held it
         self.head_out = 0.0            # cm outside the head positions seen in calibration
         self.conf = Confidence(args.element_radius, args.window_radius, args.conf_scale, args.guidance)
         self.cond = Conditions()       # light, glare, distance...: what keeps the camera from seeing you well
@@ -190,7 +192,24 @@ class State:
 
     def pointer_mode(self) -> bool:
         """The mouse pointer (or the wand), not your eyes, says what you mean."""
-        return not self.eyes_on or (HANDS is not None and HANDS.wand.on)
+        return not self.eyes_on or self.wand_on()
+
+    def wand_on(self) -> bool:
+        return HANDS is not None and HANDS.wand.on
+
+    def facing(self):
+        """The display your face points at, also with Eye Control off. None when the camera
+        hasn't just seen you."""
+        t, vec = self.head
+        if vec is None or time.time() - t > 1.5:
+            return None
+        ds = self.displays
+        with self.lock:
+            c = self.model.classifier
+            if self.model.ready and {d["id"] for d in ds} <= set(c.ids):
+                i = c.classify(vec, sticky=False)
+                return next((d for d in ds if d["id"] == i), None) or faced(vec, ds)
+        return faced(vec, ds)
 
     def camera_needed(self) -> bool:
         return self.eyes_on or (HANDS is not None and HANDS.gestures)
@@ -594,6 +613,8 @@ def camera_loop(st: State, cap):
                          res.facial_transformation_matrixes[0] if res.facial_transformation_matrixes else None,
                          W, H, now)
         st.face = s is not None
+        if s is not None:
+            st.head = (now, s.vec)
         if st.asking:
             st.lips.add(now, res.face_landmarks[0] if s is not None else None, s.yaw if s is not None else 0.0, W / H)
         check_conditions(st, frame, res.face_landmarks[0] if s is not None else None, s.blink if s is not None else 0.0)
@@ -641,12 +662,13 @@ def camera_loop(st: State, cap):
                         st.conf.update(model, s.vec, p, st.screen, st.head_out, on_screen=on)
                     g = st.filter(p, now)
                     if st.refine is not None:
-                        g = st.refine.update(g, s.yaw, s.pitch)
+                        g = st.refine.update(g, s.yaw, s.pitch, now, (b["x"], b["y"], b["w"], b["h"]))
                         g = macos.clamp_to_displays(g[0], g[1], st.displays)
                 st.gaze = (float(g[0]), float(g[1]))
                 fix, ev = st.detector.update(st.gaze[0], st.gaze[1], now)
                 if ev == "commit":
                     fix.level, fix.radius = st.conf.level, st.conf.radius
+                    fix.looking, fix.looked = True, (fix.x, fix.y)
                     with st.lock:
                         st.history.append(fix)
                     st.work_queue.put(("lookup", fix))
@@ -654,6 +676,8 @@ def camera_loop(st: State, cap):
                         and fix.info and st.relevant(fix) and not getattr(fix, "_crop_queued", False):
                     fix._crop_queued = True
                     st.work_queue.put(("crop", fix))
+                elif ev == "extend" and st.refine is not None:
+                    head_moved(st, fix)
                 handle_cursor(st, fix, ev)
                 scroll_since = handle_scroll(st, fix, now, scroll_since)
 
@@ -735,6 +759,20 @@ def make_preview(frame, s, st):
     return base64.b64encode(buf.tobytes()).decode() if ok else None
 
 
+def head_moved(st: State, fix):
+    """The head moved the pointer during this look: what's under it now is what you mean."""
+    if st.refine.steering:
+        fix.steered, (fix.x, fix.y) = True, st.gaze
+    if fix.steered and not fix.looking and fix.looked and np.hypot(fix.x - fix.looked[0], fix.y - fix.looked[1]) > 8:
+        fix.looking, fix.looked = True, (fix.x, fix.y)
+        fix.level, fix.radius = st.conf.level, st.conf.radius
+        fix._crop_queued = fix._moved = True         # a new screenshot once it's there, not all along the way
+        st.work_queue.put(("lookup", fix))
+        handle_cursor(st, fix, "commit")
+    elif getattr(fix, "_moved", False) and not st.refine.steering and not fix.looking:
+        fix.crop, fix._crop_queued, fix._moved = None, False, False
+
+
 def handle_cursor(st: State, fix, ev):
     if st.cursor_mode == "follow" and st.gaze:
         if st.last_cursor is None or np.hypot(st.gaze[0] - st.last_cursor[0], st.gaze[1] - st.last_cursor[1]) > 30:
@@ -790,6 +828,8 @@ def worker_loop(st: State):
                 do_phone(st)
         except Exception as e:
             log("worker error:", repr(e))
+        if kind == "lookup":
+            fix.looking = False
 
 
 def snap_cursor(st: State, fix):
@@ -1517,6 +1557,7 @@ class UI:
             self.desk.toggle(True, d=N.active_display(st))
         self.onboarding = None
         self._offer, self._offer_next, self._offered = None, 0.0, []
+        self._missed, self._top_since = 0, None
         self._cal_when_ready = False
         self._new_displays = None     # (since, displays): a change that hasn't settled yet
         self._icon_t = 0.0
@@ -1541,7 +1582,9 @@ class UI:
             self.glow.visible = cfg.get("glow", True)
             self.glow.follow = cfg.get("glow_follow", True)
         st.conf.guidance = cfg.get("hints", st.conf.guidance)
-        st.lip_check = cfg.get("lip_check", True) is True
+        st.lip_check = cfg.get("lips_only", False) is True       # ("lip_check", from 1.2.3, was on by itself)
+        if st.refine is not None:
+            st.refine.on = cfg.get("head_help", True) is True
         self._set_bold(cfg.get("bold", False))
         if HANDS is not None:
             HANDS.gestures = cfg.get("gestures", HANDS.gestures)
@@ -1560,7 +1603,8 @@ class UI:
     def _save_settings(self):
         st = self.st
         cfg = dict(glow=self.glow.visible if self.glow else True, glow_follow=self.glow.follow if self.glow else True,
-                   hints=st.conf.guidance, lip_check=st.lip_check, bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
+                   hints=st.conf.guidance, lips_only=st.lip_check, head_help=st.refine.on if st.refine is not None else self._cfg.get("head_help", True),
+                   bold=self.bold, gestures=HANDS is not None and HANDS.gestures,
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch, air_write=st.air_write,
                    coach=getattr(self, "coach_on", True), demo=getattr(self, "demo", False),
                    login=self.N.login_enabled(), camera=self.camera.shown or (st.stopped and getattr(self, "_cam_was_shown", False)), desk=self.desk.shown,
@@ -1597,6 +1641,8 @@ class UI:
             self.glow.follow = not self.glow.follow
         elif name == "bold":
             self._set_bold(not self.bold)
+        elif name == "head_help" and st.refine is not None:
+            st.refine.on = not st.refine.on
         elif name == "lip_check":
             st.lip_check = not st.lip_check
         elif name == "hints":
@@ -1773,6 +1819,8 @@ class UI:
         m.i_follow.setState_(on(self.glow is not None and self.glow.follow))
         m.i_bold.setState_(on(self.bold))
         m.i_hints.setState_(on(st.conf.guidance))
+        m.i_head.setState_(on(st.refine is not None and st.refine.on))
+        m.i_head.setEnabled_(st.refine is not None)
         m.i_lips.setState_(on(st.lip_check))
         m.i_cursor.setState_(on(st.cursor_mode != "off"))
         m.i_scroll.setState_(on(st.scroll_on))
@@ -1995,6 +2043,8 @@ class UI:
             subtitle = "“" + (text if len(text) < 60 else text[:57] + "…") + "”"
         elif text and kind in ("done", "phone", "next_field"):
             subtitle = text
+        if ev.get("no_shot"):                # it went without a picture: say why
+            icon, tint, subtitle, secs = "photo.badge.exclamationmark", "#ff9f0a", self._t(ev["no_shot"]), 6.0
         self.pill.show(d, icon, tint, title, subtitle, acc, secs, near=self._near())
         self.outline.paint(tint)
 
@@ -2105,6 +2155,9 @@ class UI:
                                          args=(st, ch) if i is None else (st, ch, i), daemon=True).start()
                 elif kind == "menu":
                     self._do_cmd(arg)
+                elif kind == "offer_yes":
+                    if self._offer:
+                        self.start_calibration("quick")
                 elif kind == "onboard":
                     self._onboarding_message(arg)
                 elif kind == "ask":
@@ -2205,7 +2258,8 @@ class UI:
                 self._cal_when_ready = False
                 self.start_calibration("all")
 
-    OFFER_AFTER, OFFER_FAR, OFFER_S, OFFER_EVERY, OFFER_GAP, LOOK_S = 30.0, 6.0, 10.0, 1800.0, 120.0, 1.5
+    OFFER_AFTER, OFFER_FAR, OFFER_S, OFFER_EVERY, OFFER_GAP, LOOK_S = 12.0, 6.0, 10.0, 1800.0, 120.0, 1.5
+    TOP_S, MISSED = 12.0, 3
 
     def _new_place(self, now):
         """Not offered lately from about here. Sitting and standing are asked about separately."""
@@ -2221,10 +2275,11 @@ class UI:
                            for o in self._offered) else (now, st.screen, here)
 
     def _tick_offer(self, hide):
-        """You've settled somewhere new: offer to learn it. After half a minute when you just
-        sit a bit differently, after a few seconds when it's another place altogether (you
-        stood up), and after a minute when only your head is held differently (leaning back). Looking at the offer is enough to start; looking away lets it go, and from
-        that place it won't be back for long."""
+        """You've settled somewhere new: offer to learn it. After 12 seconds when you just
+        sit a bit differently, after a few when it's another place altogether (you stood up),
+        and after half a minute when only your head is held differently (leaning back).
+        Looking at the offer is enough to start, or a tap on the command key. Looked at and
+        let go, it won't be back from that place for long; not even seen, it asks again."""
         st, now = self.st, time.time()
         busy = hide or self.listening or not st.face or not st.model.ready or st.headptr is not None \
             or (self.onboarding is not None and self.onboarding.win.isVisible()) \
@@ -2232,13 +2287,20 @@ class UI:
         o = self._offer
         if o is None:
             away, still = st.conf.away_since, st.conf.still_since
+            if not away and not st.conf.tilted:
+                self._missed = 0
             if busy or not still or self.guide.visible or not st.conf.guidance or now < self._offer_next \
                     or not (st.conf.tilted or away and
                             now - max(away, still) >= (self.OFFER_FAR if st.conf.far_off else self.OFFER_AFTER)):
+                self._top_since = None
                 return
             d = self.N.active_display(st)
-            if self._looks_at_top(d):             # reading there: don't start by accident
-                return
+            top = self._looks_at_top(d)           # reading there, or it only seems so from this new place
+            if top:
+                self._top_since = self._top_since or now
+                if now - self._top_since < self.TOP_S:
+                    return
+            self._top_since = None
             place = self._new_place(now)
             if place is None:
                 return
@@ -2246,18 +2308,29 @@ class UI:
             self._offer_next = now + self.OFFER_GAP
             st.conf.quiet_until = now + self.OFFER_EVERY / 3
             far = st.conf.far_off
-            self._offer = dict(d=d, until=now + self.OFFER_S, t=now, look=0.0, far=far)
+            # already "looking" there: that says nothing, so look away first (or tap the key)
+            self._offer = dict(d=d, until=now + self.OFFER_S, t=now, look=0.0, far=far, stuck=top, seen=False)
             self.guide.show(d, "figure.stand" if far else "figure.seated.side.right", "#0a84ff",
-                            self.N.T("offer_far" if far else "offer"), self.N.T("offer_sub"), "meter")
+                            self.N.T("offer_far" if far else "offer"), self.N.T("offer_tap" if self._can_tap() else "offer_sub"), "meter")
             return
         looking = self._looks_at_top(o["d"], 1.6 if o["far"] else 1)
+        o["stuck"] = o["stuck"] and looking
+        looking = looking and not o["stuck"]
         o["look"] = max(0.0, o["look"] + (now - o["t"]) * (1 if looking else -2))
+        o["seen"] = o["seen"] or o["look"] > 0.4
         o["t"] = now
         self.guide.set_level(o["look"] / self.LOOK_S / 18)
         if busy or (now > o["until"] and not looking):
+            self._missed += 1
+            if not o["seen"] and self._missed < self.MISSED and self._offered:
+                self._offered[-1] = (now - self.OFFER_EVERY + self.OFFER_GAP, *self._offered[-1][1:])
             self._end_offer()
         elif o["look"] >= self.LOOK_S:
             self.start_calibration("quick")
+
+    def _can_tap(self):
+        a = self.st.args
+        return self.st.keys_on() and a.voice and a.command_key == "right_command"
 
     def _end_offer(self):
         if self._offer:
@@ -2495,9 +2568,9 @@ def voice_keys(st, args, voice):
             return False
         return WRITER.begin() if m == "write" else VOICE.begin(m)
 
-    def on_tap(m):                         # OK to what your AI wants to click or type
-        if m == "command" and not st.stopped and VOICE is not None:
-            VOICE.confirm()
+    def on_tap(m):                         # OK to what your AI wants to click or type, or to a quick calibration
+        if m == "command" and not st.stopped and not (VOICE is not None and VOICE.confirm()):
+            st.ui_queue.put(("offer_yes", None))
 
     def on_end(m):
         if m == "write":
@@ -2661,6 +2734,7 @@ def main():
         saved = {}
     st.mic, st.cam_id = saved.get("mic"), saved.get("cam_id")
     keys = voice_keys(st, args, voice)
+    st.keys_on = lambda: keys is not None and keys.tap is not None
 
     def start_parts():
         """Start what is allowed by now: at launch, and again as permissions come in, so

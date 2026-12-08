@@ -26,7 +26,7 @@ class Confidence:
         self.moving = False              # walking, or changing position right now
         self.still_since = None          # in one place since then
         self.far_off = False             # somewhere else entirely: standing, another chair
-        self.tilted = False              # for a minute now, the head is held at another angle than was learned
+        self.tilted = False              # for half a minute now, the head is held at another angle than was learned
         self._angles = collections.deque()
         self._head = collections.deque()
         self._hint_at = self._seen = 0.0
@@ -72,11 +72,11 @@ class Confidence:
     AWAY_S, SHOW_S, QUIET_S = 3.0, 6.0, 60.0
     MOVING_CM, FAR_OFF_CM, DEPTH_CM = 2.5, 18.0, 12.0
 
-    POSTURE_S, TILT_DEG = 60.0, np.array([10.0, 6.0, 8.0])     # turned, tipped, leaned
+    POSTURE_S, TILT_DEG = 30.0, np.array([10.0, 6.0, 8.0])     # turned, tipped, leaned
 
     def _posture(self, model, vec, screen, on_screen):
         """Leaning back, in bed, or the laptop's lid moved: the head is in about the same place but
-        held differently. Judged over a minute of looking at the screen, so a nod, the phone or
+        held differently. Judged over half a minute of looking at the screen, so a nod, the phone or
         somebody at the door doesn't count."""
         now, a = time.time(), self._angles
         if a and (now - a[-1][0] > 20 or a[-1][1] != screen or self.moving):

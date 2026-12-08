@@ -108,6 +108,7 @@ S = {
         listening="Listening", listening_ai="Release ⌥ to send to {ai}", listening_hand="Lower your hand to send to {ai} · 👎 cancels", listening_field="Release the pinch to write it here",
         listening_cmd="Say a command — release ⌘ when done",
         transcribing="Transcribing", transcribing_sub="On this Mac, privately",
+        no_shot="No screenshot: allow Screen Recording in System Settings", no_shot_failed="The screenshot didn't work",
         sent="Sent to {ai}", pasted="Ready in {ai} — review and send",
         nothing="Nothing sent", nothing_sub="I didn't hear anything", no_lips_sub="I didn't see you talking",
         cancelled="Cancelled", done="Done", not_understood="Didn't catch that",
@@ -134,7 +135,7 @@ S = {
         m_following="Following your gaze", m_paused="Paused", m_screen="Screen", m_precision="Precision",
         lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
         m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command", m_lips="🤙 Only When My Lips Move",
-        m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_bold="Bolder Element Selection", m_hints="Show Hints", m_cursor="Pointer Follows Gaze",
+        m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_head="Head Helps Move the Pointer", m_bold="Bolder Element Selection", m_hints="Show Hints", m_cursor="Pointer Follows Gaze",
         m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…", m_quick="Quick Calibration", m_cal="Calibration",
         m_over="Start Over", m_erase="Erase All Calibration and Begin Again",
         quick_title="Quick calibration", quick_intro="Stay as you are and look at 5 dots.   Esc cancels.",
@@ -163,7 +164,7 @@ S = {
         listening_slider="Say a number, more or less", more_options="More…",
         no_option="That's not on the list", no_option_sub="Say a name or number, or pinch one",
         next_field="Next field", last_field="That was the last field", last_field_sub="Pinch the button to send the form",
-        offer_far="New position?", offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration",
+        offer_far="New position?", offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration", offer_tap="Keep looking here, or tap right ⌘, for a quick calibration",
         m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
         m_turn_off="Turn Off Camera", m_turn_on="Turn On Camera", m_off="Camera off — nothing is running",
         camera_off="Camera off", camera_off_sub="Gaze Bridge is idle. Turn it back on from the menu bar",
@@ -239,6 +240,7 @@ S = {
         listening="A ouvir", listening_ai="Solte o ⌥ para enviar para {ai}", listening_hand="Baixe a mão para enviar para {ai} · 👎 cancela", listening_field="Abra os dedos para escrever aqui",
         listening_cmd="Diga um comando — solte o ⌘ no fim",
         transcribing="A transcrever", transcribing_sub="Neste Mac, em privado",
+        no_shot="Sem captura: permita a Gravação do ecrã nas Definições do Sistema", no_shot_failed="A captura de ecrã falhou",
         sent="Enviado para {ai}", pasted="Pronto em {ai} — reveja e envie",
         nothing="Nada enviado", nothing_sub="Não ouvi nada", no_lips_sub="Não vi os lábios a mexer",
         cancelled="Cancelado", done="Feito", not_understood="Não percebi",
@@ -265,7 +267,7 @@ S = {
         m_following="A seguir o olhar", m_paused="Em pausa", m_screen="Ecrã", m_precision="Precisão",
         lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
         m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando", m_lips="🤙 Só quando mexo os lábios",
-        m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_bold="Seleção de elementos mais ousada", m_hints="Mostrar dicas", m_cursor="Ponteiro segue o olhar",
+        m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_head="A cabeça ajuda a mover o ponteiro", m_bold="Seleção de elementos mais ousada", m_hints="Mostrar dicas", m_cursor="Ponteiro segue o olhar",
         m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…", m_quick="Calibração rápida", m_cal="Calibração",
         m_over="Começar do zero", m_erase="Apagar toda a calibração e recomeçar",
         quick_title="Calibração rápida", quick_intro="Fique como está e olhe para 5 pontos.   Esc cancela.",
@@ -294,7 +296,7 @@ S = {
         listening_slider="Diga um número, mais ou menos", more_options="Mais…",
         no_option="Isso não está na lista", no_option_sub="Diga um nome ou número, ou aponte e junte os dedos",
         next_field="Campo seguinte", last_field="Era o último campo", last_field_sub="Use o botão para enviar o formulário",
-        offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida",
+        offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida", offer_tap="Continue a olhar para aqui, ou toque em ⌘ direito, para uma calibração rápida",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
         m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — nada a correr",
         camera_off="Câmara desligada", camera_off_sub="O Gaze Bridge está parado. Ligue-o de novo na barra de menus",
@@ -1536,6 +1538,7 @@ class MenuController(NSObject):
     def copyMcp_(self, s): self.app.cmd("mcp:" + str(s.representedObject()))
     def toggleGlow_(self, s): self.app.cmd("glow")
     def toggleHints_(self, s): self.app.cmd("hints")
+    def toggleHead_(self, s): self.app.cmd("head_help")
     def toggleLips_(self, s): self.app.cmd("lip_check")
     def toggleFollow_(self, s): self.app.cmd("glow_follow")
     def toggleCoach_(self, s): self.app.cmd("coach")
@@ -1642,6 +1645,7 @@ class MenuBar:
         self.eyes = mode(T("m_eyes"), "eye.fill", "switchEyes:")
         self.i_glow = add(T("m_glow"), "toggleGlow:", icon="sparkles", indent=1)
         self.i_follow = add(T("m_follow"), "toggleFollow:", icon="circle.dotted.circle", indent=2)
+        self.i_head = add(T("m_head"), "toggleHead:", icon="arrow.up.and.down.and.arrow.left.and.right", indent=1)
         self.i_cal = add(T("m_cal"), icon="circle.grid.3x3", indent=1)
         cal = submenu(self.i_cal)
         for key, action, icon in (("m_recenter", "recenter:", "scope"), ("m_quick", "quickCal:", "circle.grid.2x2"),
@@ -1725,7 +1729,7 @@ class MenuBar:
         self.eyes.set(e)
         self.hands.set(h)
         show = lambda on, *items: [it.setHidden_(not on) for it in items]
-        show(e and not off, self.detail, self.i_glow, self.i_cal)
+        show(e and not off, self.detail, self.i_glow, self.i_head, self.i_cal)
         show(e and not off and s["glow"], self.i_follow)
         show(h and not off, self.i_coach, self.i_guide)
         show(e, self.i_tap)

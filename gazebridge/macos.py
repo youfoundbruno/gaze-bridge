@@ -52,7 +52,7 @@ def displays() -> list[dict]:
         b = Quartz.CGDisplayBounds(i)
         mm = Quartz.CGDisplayScreenSize(i).width          # 0 or nonsense on some TVs and virtual displays
         ppcm = b.size.width / (mm / 10) if mm > 0 else 40.0
-        out.append(dict(id=int(i), main=i == main, x=b.origin.x, y=b.origin.y,
+        out.append(dict(id=int(i), main=i == main, builtin=bool(Quartz.CGDisplayIsBuiltin(i)), x=b.origin.x, y=b.origin.y,
                         w=b.size.width, h=b.size.height, pt_per_cm=min(max(ppcm, 15.0), 70.0)))
     out.sort(key=lambda d: (not d["main"], d["x"]))
     return out

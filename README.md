@@ -184,12 +184,14 @@ move it, and about ±8° reaches the edges (`--head-range`). It's off unless you
 flag; the default is still `hybrid`, described below.
 
 ### Steadier pointer: eyes for the area, head for the detail
-By default (`--pointer hybrid`), your eyes jump the glow to an area. Then small head
-movements fine-tune it, the way macOS Head Pointer works, and eye-tracker noise no
-longer shakes it. Only a clear look elsewhere (more than `--jump-radius`, 170 pt by
-default) jumps it again. How far your head moves the glow is learned automatically, and
-`--head-gain 1.5` makes it more sensitive. Use `--pointer eyes` for eyes only. With
-practice, a small nod or turn becomes a precise pointer.
+By default (`--pointer hybrid`), your eyes jump the glow to an area and it rests there, so
+eye-tracker noise doesn't shake it. Almost on the button, but not quite? **Keep looking at
+it and turn your head a little that way.** The glow follows your nose (slowly = precise)
+and the outline moves along to what's under it. It stays where you put it until you look
+elsewhere (more than `--jump-radius`, 170 pt by default). Movements right after a glance,
+tiny ones and quick shakes don't count. Menu → **Head Helps Move the Pointer** turns it
+off; `--head-gain 1.5` makes it more sensitive. `--pointer eyes` is eyes only, without the
+steadying.
 
 ### Two screens: head first, then eyes
 Gaze is worked out in two stages:
@@ -215,14 +217,15 @@ hidden while you calibrate.
 - **It learns from your clicks.** When you click near where it thinks you're looking,
   it adds that click as a calibration sample and refits. Turn this off with
   `--no-click-calibration`.
-- **Sitting differently, or standing?** If you stay well away from your usual spot for about
-  half a minute, or about 10 seconds when it's somewhere else altogether (you stood up, another
-  chair), a pill at the top offers a quick calibration: keep looking at it and 5 dots
+- **Sitting differently, or standing?** If you stay well away from your usual spot (about 10 cm
+  or more) for some 15 seconds, or about 10 seconds when it's somewhere else altogether (you stood up, another
+  chair), a pill at the top offers a quick calibration: keep looking at it, or tap right ⌘, and 5 dots
   (about 10 seconds) teach it this position too. The same goes when your head stays in place but you hold it
-  differently for about a minute: leaning back, working in bed, or after tilting the screen.
+  differently for about half a minute: leaning back, working in bed, or after tilting the screen.
   Nodding or looking at your phone doesn't count. It's remembered next to the first one, up
   to 4 per screen. Back in a learned position, there's nothing to do.
-  Ignore the offer and it won't come back for that position for half an hour. Until a position
+  Look at the offer and let it go, and it won't come back for that position for half an hour; if
+  you missed it, it asks again after 2 minutes. It needs **Show Hints** on and enough light. Until a position
   is learned, it selects windows there, not single elements. It never asks while you're moving. You can also start it
   from the menu (Calibration) or say "quick calibration".
 - **Start Over** (menu, Calibration) erases everything it learned about your eyes and
@@ -232,6 +235,14 @@ hidden while you calibrate.
   after you change how you're sitting.
 - **`recalibrate`** runs the full dot grid again. Use it after big changes, such as a
   different chair, different lighting or moving the laptop.
+
+### What your AI gets to see
+Each request goes with screenshots: the element or window you look at (or point at with the
+wand), and the whole screen. **With Eye Control off**, the way your face points picks the
+screen and all of it is sent (with the camera on for Hand Control; otherwise the mouse
+pointer says what you mean). After a calibration it knows your screens; without one it goes
+by how they're arranged in System Settings. No screenshot? The pill says why: macOS needs
+**Screen Recording** for it (System Settings → Privacy & Security).
 
 ## The menu bar app
 
@@ -271,7 +282,7 @@ All of these use the same webcam and stay on your Mac.
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - **two fingers ✌️ flicked sideways** go back (left) or forward (right), in browsers, Finder and other apps with a Back menu item;
   - an **open palm** held for a second pauses or resumes;
-  - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, like holding right ⌥. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it, and only sound from around the moments your lips move is used, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used. Menu → **🤙 Only When My Lips Move** turns the lip check off;
+  - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, like holding right ⌥. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it. In a noisy place, menu → **🤙 Only When My Lips Move** (off by default) uses only sound from around the moments your lips move, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used;
   - a **thumbs up** 👍 goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
   - a **thumbs down** 👎 held for a moment undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
   - an **open hand swiped** quickly sideways switches desktop (Space).
