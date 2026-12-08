@@ -7,6 +7,8 @@ the AI you choose, or does it for you ("click this", "scroll down", "pin this no
 and your hand becomes a wand that drives the pointer across every screen. Everything
 runs on your Mac: no video or audio leaves it, unless you choose an online service for speech to text.
 
+**[⬇ Download the latest version](https://github.com/youfoundbruno/gaze-bridge/releases/latest)** · Apple Silicon, macOS 14 or later · [or install it from Terminal](#install)
+
 | Eyes + voice | Hands: the wand |
 |---|---|
 | ![Look at something, hold ⌘ and talk](docs/demo-gaze.gif) | ![Point to drive the pointer, pinch to click, hold to drag](docs/demo-wand.gif) |
@@ -63,8 +65,15 @@ webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► 
 
 ### Download the app
 
-Grab `Gaze-Bridge-<version>-arm64.dmg` from [Releases](../../releases), open it and
-double-click the eye. It copies itself to Applications, opens and ejects the download.
+1. Download the `.dmg` from the **[latest release](https://github.com/youfoundbruno/gaze-bridge/releases/latest)** (about 460 MB).
+2. Open it and double-click the eye. It copies itself to Applications, opens and ejects the download.
+
+**Or paste this in Terminal.** It downloads the latest release and starts the same installer:
+
+```bash
+curl -fL# -o /tmp/Gaze-Bridge.dmg "$(curl -fsSL https://api.github.com/repos/youfoundbruno/gaze-bridge/releases/latest | grep -o 'https://[^"]*arm64\.dmg')" && open "$(hdiutil attach -nobrowse /tmp/Gaze-Bridge.dmg 2>/dev/null | grep -o '/Volumes/.*')/Gaze Bridge.app"
+```
+
 The welcome guide walks you through permissions and calibration. Camera and Screen Recording
 are optional, and it shows what each permission adds:
 
