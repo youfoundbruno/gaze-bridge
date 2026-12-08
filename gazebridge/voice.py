@@ -240,9 +240,11 @@ class Hotkeys:
     @staticmethod
     def _is_pressed(code, flags):
         import Quartz
-        # this very key, not its twin on the left (NX_DEVICER…KEYMASK)
-        m = {61: 0x40, 54: 0x10, 60: 0x04, 62: 0x2000, 63: Quartz.kCGEventFlagMaskSecondaryFn}[code]
-        return bool(flags & m)
+        # this very key, not its twin on the left (NX_DEVICE…KEYMASK). Remote keyboards don't say which
+        both, right, left = {61: (Quartz.kCGEventFlagMaskAlternate, 0x40, 0x20), 54: (Quartz.kCGEventFlagMaskCommand, 0x10, 0x08),
+                             60: (Quartz.kCGEventFlagMaskShift, 0x04, 0x02), 62: (Quartz.kCGEventFlagMaskControl, 0x2000, 0x01),
+                             63: (Quartz.kCGEventFlagMaskSecondaryFn, 0, 0)}[code]
+        return bool(flags & (right if flags & (right | left) else both))
 
     def _cancel_pending(self):
         if self.timer:

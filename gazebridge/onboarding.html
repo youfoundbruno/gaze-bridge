@@ -6,10 +6,10 @@
   :root {
     --text: #1d1d1f; --sub: rgba(0,0,0,.55); --faint: rgba(0,0,0,.08); --line: rgba(0,0,0,.18);
     --card: rgba(255,255,255,.62); --card-edge: rgba(255,255,255,.9);
-    --accent: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff375f;
+    --accent: #0a84ff; --ink: #1c7c36; --green: #30d158; --orange: #ff9f0a; --red: #ff375f;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --text: #f5f5f7; --sub: rgba(255,255,255,.6); --faint: rgba(255,255,255,.1); --line: rgba(255,255,255,.2);
+    :root { --text: #f5f5f7; --sub: rgba(255,255,255,.6); --faint: rgba(255,255,255,.1); --line: rgba(255,255,255,.2); --ink: #30d158;
             --card: rgba(255,255,255,.07); --card-edge: rgba(255,255,255,.14); }
   }
   * { box-sizing: border-box; -webkit-user-select: none; cursor: default; }
@@ -108,7 +108,13 @@
   .three .wh { padding: 4px 0 16px; align-items: center; } .three .wh img { width: 52px; height: 52px; } .three .wh b { font-size: 17px; line-height: 1.25; } .three .wh span { font-size: 13px; }
   .three .wr { gap: 14px; padding: 0; } .three .wr i { font-size: 30px; width: 40px; } .three .wr b, .three .wr span { display: block; text-align: left; margin: 0; } .three .wr b { font-size: 14.5px; } .three .wr span { font-size: 13px; }
   .three p { border-top: .5px solid var(--line); margin: 0; padding: 12px 0 0; color: var(--sub); font-size: 12.5px; }
-  .wh .best { color: var(--green); font-weight: 600; }
+  .wh .best { color: var(--ink); font-weight: 600; }
+
+  /* a permission is missing: the page waits, greyed out, with the button right there */
+  .need { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 620px; text-align: left; border: solid var(--line); border-width: .5px 0; padding: 10px 2px; margin: 4px 0 14px; }
+  .need[hidden] { display: none; } .need img { width: 24px; height: 24px; } .need div { flex: 1; } .need b { display: block; font-size: 13.5px; } .need span { color: var(--sub); font-size: 12px; }
+  .gate { display: flex; flex-direction: column; align-items: center; width: 100%; transition: opacity .3s, filter .3s; } .gate.grow { flex: 1; }
+  .gate[inert] { opacity: .32; filter: grayscale(1); } .gate[inert] * { animation-play-state: paused; } .gate[inert] .note { display: none; }
 
   /* practice */
   .try { display: grid; grid-template-columns: 260px 1fr; gap: 36px; width: 100%; flex: 1; margin-top: 18px; text-align: left; }
@@ -128,7 +134,7 @@
   .btn.huge { font-size: 19px; font-weight: 600; padding: 20px 44px; } .btn.huge.yes { background: var(--green); box-shadow: 0 0 0 12px rgba(48,209,88,.2); transition: all .3s; }
   #name { width: 100%; height: 56px; border: 0; border-radius: 14px; padding: 0 18px; font: 500 17px -apple-system; color: var(--text); background: var(--card); outline: 0;
     box-shadow: 0 0 0 2px var(--accent), 0 0 18px 2px rgba(10,132,255,.3); -webkit-user-select: text; cursor: text; }
-  .thumb { font-size: 84px; line-height: 1.1; animation: beat 1.6s ease-in-out infinite; } .play p { color: var(--sub); margin: 0; font-size: 14.5px; }
+  .thumb { -webkit-appearance: none; border: 0; background: none; padding: 0; font-size: 84px; line-height: 1.1; animation: beat 1.6s ease-in-out infinite; } .play p { color: var(--sub); margin: 0; font-size: 14.5px; }
   .see { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 28px; margin: 12px 0 0; color: var(--sub); font-size: 13px; }
   .see u { width: 10px; height: 10px; border-radius: 50%; background: var(--orange); transition: background .3s; } .see.good u { background: var(--green); }
   .hello { display: flex; align-items: center; gap: 14px; width: 100%; max-width: 620px; text-align: left; margin-top: 16px; } .hello[hidden] { display: none; }
@@ -210,17 +216,18 @@ const B = window.BOOT || {lang: "en", icons: {}, page: 0, perms: {}, launcher: "
 const L = {
  en: {
   back: "Back", next: "Continue", start: "Get Started", done: "Done", later: "Later",
-  w_t: "Three ways to control your Mac", w_s: "Use one, or mix them.", w_needs: "Needs",
+  w_t: "Three ways to control your Mac", w_s: "Use one, or mix them.", w_cam: "Camera + microphone + keyboard", w_mic: "Microphone + keyboard",
   w_h: "Hand Control", w_e: "Eye Control", w_v: "Voice only", w_vs: "No camera, more limited",
   w_hl: [["☝️", "Point", "the pointer follows"], ["🤏", "Pinch", "click, drag, or talk"], ["🤙", "Call sign", "talk to your favourite AI"]],
   w_el: [["👀", "Look", "it lights up"], ["⌘", "Hold right ⌘", "“click”, or ask your AI"], ["🤙", "Call sign", "talk to your favourite AI"]],
   w_vl: [["⌘", "Hold right ⌘", "talk, then let go"], ["⌨️", "In a text field", "writes what you say"], ["💬", "Anywhere else", "asks your AI about it"]],
-  privacy: "The camera image and your voice never leave this Mac.",
-  g_t: "Precision you can see", g_s: "Webcam tracking is never pixel-perfect, so Gaze Bridge tells you how sure it is — and only promises what it can deliver.",
-  g1t: "Element", g1s: "Facing the screen at your usual distance: it locks onto a button, a line, a link.",
-  g2t: "Window", g2s: "A little off-centre: it picks the whole window and lets your AI work out the rest.",
-  g3t: "Screen", g3s: "Far away or on a side screen: the edge glows and the whole screen is shared.",
-  g_n: "What you were looking at stays selected for 2 seconds — and is frozen while you speak, so it never jumps away.",
+  privacy: "The camera image and your voice never leave this Mac.", privacy_net: "The camera image never leaves this Mac. Your voice goes to the speech service you chose.",
+  n_needs: "Needs {what}", n_and: " and ", n_nocam: "Without Camera", n_then: "Allow it and this page comes alive.", n_keys: "Reopen Gaze Bridge so your keys work",
+  g_t: "Precision you can see", g_s: "The glow shows how sure it is of what you look at.",
+  g1t: "Element", g1s: "As you calibrated: one button.",
+  g2t: "Window", g2s: "A little off: the whole window.",
+  g3t: "Screen", g3s: "Far away: the whole screen.",
+  g_n: "While you talk, it stays where it was.",
   hold: "hold",
   m_t: "One key: right ⌘", m_s: "Hold it and say one of these, and it's done. In a text field, anything else is written there. Everywhere else it goes to your AI.",
   p_click: "presses the button or link", p_double: "double-clicks", p_down: "scrolls the window", p_up: "scrolls back up",
@@ -238,13 +245,13 @@ const L = {
   reopen_s: "One last thing: reopen Gaze Bridge so your keys work.", reopen: "Reopen", login: "Open Gaze Bridge when I log in",
   a_t: "Who do you want to talk to?", a_s: "Found on this Mac. Pick one — you can switch any time from the menu bar.",
   a_term: "in Terminal", a_n: "It gets what you say, a screenshot, and the names of buttons and fields in the window you mean.",
-  skip: "Skip", k_t: "Now your eyes, if you like", k_s: "Keep your head still and follow the dots with only your eyes. About half a minute per screen.",
+  skip: "Skip", k_t: "Now your eyes, if you like", k_s: "Sit as you usually do, keep your head still and follow the dots with only your eyes. About half a minute per screen.",
   k_n: "Only needed once. You can also do it later from the menu bar.",
   t_t: "Try it now", t_1: "Point at the dots", t_2: "Pinch the button", t_3: "Say your name", t_4: "Thumbs up",
-  t_b: "Pinch me", t_p: "Pinch here, hold, and say your name", t_hi: "Hi, {name}!", t_hi0: "Nice to meet you!", t_up: "Show 👍 to go on", t_up0: "Click 👍 to go on", t_type: "Hold right ⌘ and say it, or type",
-  s_cam: "Voice only, no camera. Use the mouse here, and right ⌘ to talk.", s_off: "Hand Control is off.", s_on: "Turn On", s_paused: "Paused. Hold your open hand still to resume.",
+  t_b: "Pinch me", t_p: "Pinch here, hold, and say your name", t_hi: "Hi, {name}!", t_hi0: "Nice to meet you!", t_up: "Show 👍 to go on", t_up0: "Click 👍 to go on", t_type: "Hold right ⌘ and say it, or type + ↩", t_type0: "Type your name + ↩",
+  s_cam: "Voice only, no camera. Use the mouse here, and right ⌘ to talk.", s_wait: "Starting the camera…", s_speech: "Speech is still getting ready. You can type for now.", s_off: "Hand Control is off.", s_on: "Turn On", s_paused: "Paused. Hold your open hand still to resume.",
   s_none: "Raise your hand, palm to the camera", s_seen: "I see your hand", s_closer: "Move your hand a little closer", s_further: "Move your hand back a little", s_whole: "Show your whole hand", s_away_face: "Keep your hand away from your face",
-  a_hi: "Say hello", a_his: "Hold 🤙 beside your face, say “Hi, who are you?”, then lower your hand.", a_hik: "Hold right ⌘, say “Hi, who are you?”, then let go.", a_sent: "Sent. Your AI is answering.",
+  a_hi: "Say hello", a_his: "Hold 🤙 beside your face, say “Hi, who are you?”, then lower your hand.", a_hik: "Hold right ⌘, say “Hi, who are you?”, then let go.", a_sent: "Sent. Next, point at anything and ask “What is this?”", a_pasted: "It's in your AI's message box. Press Return there to send it.",
   calibrate: "Calibrate Now",
   x_t: "With your hand or your eyes", x_s: "Use one or both. Each has a switch in the menu bar.",
   x_h: "Hand Control", x_hs: "Recommended", x_e: "Eye Control", x_es: "Look and talk",
@@ -261,17 +268,18 @@ const L = {
  },
  pt: {
   back: "Voltar", next: "Continuar", start: "Começar", done: "Concluído", later: "Mais tarde",
-  w_t: "Três formas de controlar o Mac", w_s: "Use uma, ou misture-as.", w_needs: "Precisa de",
-  w_h: "Com a mão", w_e: "Com os olhos", w_v: "Só com a voz", w_vs: "Sem câmara, mais limitado",
+  w_t: "Três formas de controlar o Mac", w_s: "Use uma, ou misture-as.", w_cam: "Câmara + microfone + teclado", w_mic: "Microfone + teclado",
+  w_h: "Com a mão", w_e: "Com os olhos", w_v: "Só com a voz", w_vs: "Sem câmara, limitado",
   w_hl: [["☝️", "Aponte", "o ponteiro segue"], ["🤏", "Pinça", "clicar, arrastar ou falar"], ["🤙", "Sinal de chamada", "falar com a IA favorita"]],
   w_el: [["👀", "Olhe", "fica iluminado"], ["⌘", "Segure ⌘ direito", "“clica”, ou pergunte à IA"], ["🤙", "Sinal de chamada", "falar com a IA favorita"]],
   w_vl: [["⌘", "Segure ⌘ direito", "fale e depois solte"], ["⌨️", "Num campo de texto", "escreve o que diz"], ["💬", "Fora dele", "pergunta à sua IA"]],
-  privacy: "A imagem da câmara e a sua voz nunca saem deste Mac.",
-  g_t: "Precisão à vista", g_s: "Uma webcam nunca é perfeita ao pixel, por isso o Gaze Bridge mostra quão seguro está — e só promete o que consegue cumprir.",
-  g1t: "Elemento", g1s: "De frente para o ecrã, à distância habitual: fixa um botão, uma linha, um link.",
-  g2t: "Janela", g2s: "Um pouco ao lado: escolhe a janela inteira e a sua IA percebe o resto.",
-  g3t: "Ecrã", g3s: "Longe ou num ecrã lateral: a margem brilha e partilha o ecrã todo.",
-  g_n: "O que estava a ver fica selecionado 2 segundos — e congela enquanto fala, para nunca fugir.",
+  privacy: "A imagem da câmara e a sua voz nunca saem deste Mac.", privacy_net: "A imagem da câmara nunca sai deste Mac. A voz vai para o serviço que escolheu.",
+  n_needs: "Precisa de: {what}", n_and: " e ", n_nocam: "Sem câmara", n_then: "Permita, e esta página ganha vida.", n_keys: "Reabra o Gaze Bridge para as teclas funcionarem",
+  g_t: "Precisão à vista", g_s: "O brilho mostra quão certo está do que vê.",
+  g1t: "Elemento", g1s: "Como calibrou: um só botão.",
+  g2t: "Janela", g2s: "Um pouco ao lado: a janela inteira.",
+  g3t: "Ecrã", g3s: "Longe: o ecrã todo.",
+  g_n: "Enquanto fala, fica onde estava.",
   hold: "manter",
   m_t: "Uma só tecla: ⌘ direito", m_s: "Segure e diga um destes, e fica feito. Num campo de texto, o resto é escrito lá. Fora dele, vai para a sua IA.",
   p_click: "carrega no botão ou link", p_double: "faz duplo clique", p_down: "desloca a janela", p_up: "volta para cima",
@@ -285,17 +293,17 @@ const L = {
   pe_ax: "Acessibilidade", pe_ax_s: "para saber para onde aponta, clicar e escrever",
   pe_scr: "Gravação de ecrã", pe_scr_s: "para enviar à IA uma imagem do que quer dizer. Sem ela, só recebe palavras",
   pe_in: "Monitorização de entrada", pe_in_s: "para notar quando segura o ⌘ direito",
-  open: "Abrir Definições", granted: "Permitido", allow: "Permitir", again: "Pedir de novo", turn_on: "Ligue o Gaze Bridge nas Definições do Sistema. Já está ligado? Clique em Pedir de novo.",
+  open: "Abrir Definições", granted: "Permitido", allow: "Permitir", again: "Pedir de novo", turn_on: "Ligue-o nas Definições, ou peça de novo.",
   reopen_s: "Só mais um passo: reabra o Gaze Bridge para as teclas funcionarem.", reopen: "Reabrir", login: "Abrir o Gaze Bridge quando inicio sessão",
   a_t: "Com quem quer falar?", a_s: "Encontradas neste Mac. Escolha uma — pode mudar quando quiser na barra de menus.",
   a_term: "no Terminal", a_n: "Recebe o que diz, uma captura de ecrã e os nomes dos botões e campos da janela a que se refere.",
-  skip: "Saltar", k_t: "Agora os olhos, se quiser", k_s: "Mantenha a cabeça quieta e siga os pontos só com os olhos. Cerca de meio minuto por ecrã.",
+  skip: "Saltar", k_t: "Agora os olhos, se quiser", k_s: "Sente-se como é costume, cabeça quieta, e siga os pontos só com os olhos. Cerca de meio minuto por ecrã.",
   k_n: "Só é preciso uma vez. Também pode fazê-lo depois na barra de menus.",
   t_t: "Experimente agora", t_1: "Aponte aos pontos", t_2: "Faça pinça no botão", t_3: "Diga o seu nome", t_4: "Polegar para cima",
-  t_b: "Pinça aqui", t_p: "Pinça aqui, segure e diga o seu nome", t_hi: "Olá, {name}!", t_hi0: "Muito prazer!", t_up: "Mostre 👍 para continuar", t_up0: "Clique em 👍 para continuar", t_type: "Segure ⌘ direito e diga, ou escreva",
-  s_cam: "Só com a voz, sem câmara. Use o rato aqui e o ⌘ direito para falar.", s_off: "O controlo com a mão está desligado.", s_on: "Ligar", s_paused: "Em pausa. Mostre a mão aberta, parada, para retomar.",
+  t_b: "Pinça aqui", t_p: "Pinça aqui, segure e diga o seu nome", t_hi: "Olá, {name}!", t_hi0: "Muito prazer!", t_up: "Mostre 👍 para continuar", t_up0: "Clique em 👍 para continuar", t_type: "Segure ⌘ direito e diga, ou escreva + ↩", t_type0: "Escreva o seu nome + ↩",
+  s_cam: "Só com a voz, sem câmara. Use o rato aqui e o ⌘ direito para falar.", s_wait: "A ligar a câmara…", s_speech: "A voz ainda está a ser preparada. Para já, pode escrever.", s_off: "O controlo com a mão está desligado.", s_on: "Ligar", s_paused: "Em pausa. Mostre a mão aberta, parada, para retomar.",
   s_none: "Levante a mão, palma para a câmara", s_seen: "Estou a ver a sua mão", s_closer: "Aproxime um pouco a mão", s_further: "Afaste um pouco a mão", s_whole: "Mostre a mão inteira", s_away_face: "Mantenha a mão longe da cara",
-  a_hi: "Diga olá", a_his: "Segure 🤙 ao lado da cara, diga “Olá, quem és?” e baixe a mão.", a_hik: "Segure ⌘ direito, diga “Olá, quem és?” e solte.", a_sent: "Enviado. A IA está a responder.",
+  a_hi: "Diga olá", a_his: "Segure 🤙 ao lado da cara, diga “Olá, quem és?” e baixe a mão.", a_hik: "Segure ⌘ direito, diga “Olá, quem és?” e solte.", a_sent: "Enviado. A seguir, aponte para algo e pergunte “O que é isto?”", a_pasted: "Está na caixa de mensagem da IA. Carregue lá em Enter para enviar.",
   calibrate: "Calibrar agora",
   x_t: "Com a mão ou com os olhos", x_s: "Use uma ou as duas. Cada uma tem um interruptor na barra de menus.",
   x_h: "Controlo com a mão", x_hs: "Recomendado", x_e: "Controlo com os olhos", x_es: "Olhe e fale",
@@ -334,32 +342,40 @@ const canDo = [["chat", t.can_talk, voice], ["cmd", t.can_write, voice], ["layer
 
 const way = (icon, name, sub, rows) => `<div><div class="wh">${img(icon)}<div><b>${name}</b><span>${sub}</span></div></div>` +
   rows.map(([g, what, does]) => `<div class="wr"><i>${g}</i><b>${what}</b><span>${does}</span></div>`).join("") + `</div>`;
+const need = (id) => `<div class="need" data-for="${id}" hidden>${img("lock")}<div><b></b><span></span></div><button class="btn small nocam" hidden>${t.n_nocam}</button><button class="btn primary small allow"></button></div>`;
+const levels = () => `${img("layers","icon")}<h2 id="levels">${t.g_t}</h2><p class="lead">${t.g_s}</p>
+   <div class="levels">
+     <div class="lv"><div class="scr"><div class="win"><div class="el hl-el"></div></div></div><b>${t.g1t}</b><span>${t.g1s}</span></div>
+     <div class="lv"><div class="scr"><div class="win hl-win"></div></div><b>${t.g2t}</b><span>${t.g2s}</span></div>
+     <div class="lv"><div class="scr hl-scr"><div class="win"></div></div><b>${t.g3t}</b><span>${t.g3s}</span></div>
+   </div><p class="note">${t.g_n}</p>`;
 const guide = [
  () => `<h1>${t.w_t}</h1><p class="lead">${t.w_s}</p>
    <div class="ways three">${[["point", t.w_h, t.x_hs, t.w_hl, 1], ["eye", t.w_e, t.x_es, t.w_el, 1], ["wave", t.w_v, t.w_vs, t.w_vl, 0]].map(([icon, name, sub, rows, cam], k) =>
      `<div><div class="wh">${img(icon)}<div><b>${name}</b><span class="${k ? "" : "best"}">${sub}</span></div></div>` +
      rows.map(([g, what, does]) => `<div class="wr"><i>${g}</i><div><b>${what}</b><span>${does}</span></div></div>`).join("") +
-     `<p>${t.w_needs}: ${cam ? t.pe_cam + ", " : ""}${cam ? t.pe_mic.toLowerCase() : t.pe_mic}</p></div>`).join("")}</div>
-   <div class="privacy">${img("lock")}${t.privacy}</div>`,
+     `<p>${cam ? t.w_cam : t.w_mic}</p></div>`).join("")}</div>
+   <div class="privacy">${img("lock")}${B.online ? t.privacy_net : t.privacy}</div>`,
  () => `<div class="pp" style="width:100%;display:flex;flex-direction:column;align-items:center"><h2>${t.pe_t}</h2><p class="lead">${t.pe_s}${B.launcher ? ` ${t.pe_l} <b>${B.launcher}</b>.` : ""}</p>
    <div class="perms" id="perms"></div><p class="note" id="reopen" hidden>${t.reopen_s} <button class="btn primary small" onclick="send({action:'reopen'})">${t.reopen}</button></p></div>`,
- () => `<h2>${t.t_t}</h2><div class="try" id="try">
+ () => `<h2>${t.t_t}</h2>${need("g_try")}<div class="gate grow" id="g_try"><div class="try" id="try">
      <ol>${[["☝️", t.t_1], ["🤏", t.t_2], ["🎙", t.t_3], ["👍", t.t_4]].map(([g, w]) => `<li><i>${g}</i><b>${w}</b>${img("check")}</li>`).join("")}</ol>
      <div class="play">
        <div><button class="spot" aria-label="${t.t_1}"></button></div>
        <div><button class="btn primary huge" id="pinchme">${t.t_b}</button></div>
        <div><input id="name" placeholder="${t.t_p}" autocomplete="off" spellcheck="false" maxlength="60"></div>
-       <div><span class="thumb" onclick="thumb()">👍</span><h2 id="hi"></h2><p id="up">${t.t_up}</p></div>
+       <div><button class="thumb" aria-label="${t.t_4}" onclick="thumb()">👍</button><h2 id="hi"></h2><p id="up">${t.t_up}</p></div>
      </div></div>
-   <p class="see" id="see"><u></u><span></span><button class="btn small" hidden onclick="send({action:'hands_on'})">${t.s_on}</button></p>`,
+   <p class="see" id="see"><u></u><span></span><button class="btn small" hidden onclick="send({action:'hands_on'})">${t.s_on}</button></p></div>`,
  () => `${img("chat","icon")}<h2 id="a_t">${t.a_t}</h2><p class="lead" id="a_s">${t.a_s}</p>
-   <div class="ais" id="ais"></div><div class="hello" id="hello"><i>🤙</i><div><b>${t.a_hi}</b><span></span></div>${img("check")}</div><p class="note" id="a_n">${t.a_n}</p>`,
- () => `${img("eye","hero")}<h2>${t.k_t}</h2><p class="lead">${t.k_s}</p><div class="follow"><u></u><u></u><u></u><u></u><u></u><s></s></div>
-   <button class="btn primary" id="cal" onclick="send({action:'calibrate'})">${t.calibrate}</button><p class="note">${t.k_thumb}</p><p class="note">${t.k_n}</p>`,
+   <div class="ais" id="ais"></div>${need("hello")}<div class="hello gate" id="hello" style="flex-direction:row"><i>🤙</i><div><b>${t.a_hi}</b><span></span></div>${img("check")}</div><p class="note" id="a_n">${t.a_n}</p>`,
+ () => `${img("eye","hero")}<h2>${t.k_t}</h2><p class="lead">${t.k_s}</p>${need("g_cal")}<div class="gate" id="g_cal"><div class="follow"><u></u><u></u><u></u><u></u><u></u><s></s></div>
+   <button class="btn primary" id="cal" onclick="send({action:'calibrate'})">${t.calibrate}</button><p class="note">${t.k_thumb}</p><p class="note">${t.k_n}</p></div>`,
+ ...(B.calibrated ? [levels] : []),            // what the glow means, once there is one
  () => `<div id="finish"></div>${img("check","hero")}<h1>${t.f_t}</h1><p class="lead">${t.f_s}</p>
    <button class="btn" id="all" onclick="send({action:'gestures'})">${t.f_all}</button>
    ${typeof B.login === "boolean" ? `<button class="ai${B.login ? " on" : ""}" id="login" aria-pressed="${B.login}" style="border:0;margin-top:14px"><i></i><div class="t"><b>${t.login}</b></div></button>` : ""}
-   <div class="privacy">${img("lock")}${t.privacy}</div>`,
+   <div class="privacy">${img("lock")}${B.online ? t.privacy_net : t.privacy}</div>`,
 ];
 /* from the menu: everything there is */
 const list = [
@@ -370,13 +386,9 @@ const list = [
  () => `${img("cmd","icon")}<h2>${t.m_t}</h2><p class="lead">${t.m_s}</p>
    <div class="keys"><div class="key wide press"><span class="g">⌘</span><span class="l">COMMAND · ${t.hold}</span></div></div>
    <div class="phr">${cmdRows.map(r => `<div class="ph"><code>${r[0]}</code><span>${r[1]}</span></div>`).join("")}</div>`,
- () => `${img("layers","icon")}<h2>${t.g_t}</h2><p class="lead">${t.g_s}</p>
-   <div class="levels">
-     <div class="lv"><div class="scr"><div class="win"><div class="el hl-el"></div></div></div><b>${t.g1t}</b><span>${t.g1s}</span></div>
-     <div class="lv"><div class="scr"><div class="win hl-win"></div></div><b>${t.g2t}</b><span>${t.g2s}</span></div>
-     <div class="lv"><div class="scr hl-scr"><div class="win"></div></div><b>${t.g3t}</b><span>${t.g3s}</span></div>
-   </div><p class="note">${t.g_n}</p>`,
+ levels,
 ];
+const byId = (id) => document.getElementById(id);
 const all = B.page === "gestures", pages = all ? list : guide;
 
 const stage = document.getElementById("stage");
@@ -386,21 +398,46 @@ const dots = document.getElementById("dots");
 els.forEach(() => dots.appendChild(document.createElement("i")));
 let cur = -1;
 
+/* what each part needs. Without the camera you practise with the mouse and right ⌘ */
+let noCam = false;
+const NEEDS = {g_try: () => noCam ? ["microphone", "accessibility", "input"] : ["camera", "microphone", "accessibility"],
+  hello: () => ["microphone", "accessibility", ...(B.perms.camera === true ? [] : ["input"])], g_cal: () => ["camera", "accessibility"]};
+const clicked = {};                                    // when Allow was clicked: macOS may still be asking
+const askedFor = (k) => (B.perms.asked || []).includes(k) && Date.now() - (clicked[k] || 0) > 6000;
+const ask = (kind) => { clicked[kind] = Date.now(); send({action: "ask", kind, page: (els[cur].querySelector("#perms, #try, #ais, #cal") || {}).id}); };
+function gates() {
+  const p = B.perms;
+  for (const id in NEEDS) {
+    const g = byId(id), bar = document.querySelector(`[data-for=${id}]`), needs = NEEDS[id]();
+    const miss = needs.filter(k => p[k] !== true), keys = !miss.length && p.reopen && needs.includes("input");
+    const off = miss.length > 0 || keys, again = miss.length && askedFor(miss[0]);
+    g.inert = off; bar.hidden = !off || (id === "hello" && !(B.ais || []).length);
+    if (!off) continue;
+    bar.querySelector("b").textContent = keys ? t.n_keys : t.n_needs.replace("{what}", miss.map(k => permName[k]).join(", ").replace(/, ([^,]*)$/, t.n_and + "$1"));
+    bar.querySelector("span").textContent = keys ? "" : again && !B.launcher ? t.turn_on : t.n_then;
+    const b = bar.querySelector(".allow");
+    b.textContent = keys ? t.reopen : again ? (B.launcher ? t.open : t.again) : t.allow + (miss.length > 1 ? " " + permName[miss[0]] : "");
+    b.onclick = () => keys ? send({action: "reopen", page: els[cur].querySelector("#try") ? "try" : "ais"}) : ask(miss[0]);
+    const n = bar.querySelector(".nocam");
+    n.hidden = id !== "g_try" || miss[0] !== "camera"; n.onclick = () => { noCam = true; gates(); };
+  }
+}
 let shown = "";
 function setPerms(p) {
   B.perms = p;
   if (all) return;
-  if (JSON.stringify(p) === shown) return;           // checked every 2 s: don't redraw under the pointer
-  shown = JSON.stringify(p);
-  const asked = p.asked || [];
+  gates();
+  const what = JSON.stringify([p, permRows.filter(([k]) => askedFor(k))]);
+  if (what === shown) return;                          // checked every 2 s: don't redraw under the pointer
+  shown = what;
   const next = (permRows.find(([k]) => p[k] !== true) || [])[0];
   const row = ([k, name, why]) => {
-    const ok = p[k] === true, again = !ok && asked.includes(k);
+    const ok = p[k] === true, again = !ok && askedFor(k);
     const label = !again ? t.allow : B.launcher ? t.open : t.again;
     return `<div class="perm${k === next ? " next" : ""}">${ok ? img("check") : `<span class="dot"></span>`}
       <div class="t"><b>${name}</b><span>${again && !B.launcher ? t.turn_on : why}</span></div>` +
       (ok ? `<span class="ok">${t.granted}</span>`
-          : `<button class="btn small${k === next && !again ? " primary" : ""}" onclick="send({action:'ask',kind:'${k}'})">${label}</button>`) + `</div>`;
+          : `<button class="btn small${k === next && !again ? " primary" : ""}" onclick="ask('${k}')">${label}</button>`) + `</div>`;
   };
   document.getElementById("perms").innerHTML = `<h3>${t.pe_req}</h3>` + permRows.filter(r => !r[3]).map(row).join("") +
     `<h3>${t.pe_opt}</h3>` + permRows.filter(r => r[3]).map(row).join("") +
@@ -410,7 +447,7 @@ function setPerms(p) {
     }).join("") + `</div>`;
   document.getElementById("reopen").hidden = !p.reopen;
 }
-setInterval(() => { if (cur >= 0 && els[cur].querySelector("#perms")) send({action: "perms"}); }, 2000);
+setInterval(() => { if (cur >= 0 && els[cur].querySelector("#perms, .gate[inert]")) send({action: "perms"}); }, 2000);
 setInterval(() => { if (cur >= 0 && els[cur].querySelector("#ais") && !(B.ais || []).length) send({action: "ais"}); }, 3000);
 let aisShown = "";
 function setAIs(list, chosen) {
@@ -419,6 +456,7 @@ function setAIs(list, chosen) {
   const now = JSON.stringify([list, chosen]);
   if (now === aisShown) return;                      // looked for every 3 s: don't redraw under the pointer
   aisShown = now;
+  gates();
   box.innerHTML = "";
   document.getElementById("a_t").textContent = some ? t.a_t : t.a_t0;
   document.getElementById("a_s").textContent = some ? t.a_s : t.a_s0;
@@ -438,7 +476,6 @@ function setAIs(list, chosen) {
       `<div class="ai"><div class="t"><b>${name}</b><span>${why}</span></div><button class="btn small" onclick="send({action:'get_ai',id:'${k}'})">${t.a_get}</button></div>`).join("");
 }
 /* practice: each step ticks itself off. The mouse counts too */
-const byId = (id) => document.getElementById(id);
 const SPOTS = [[18, 24], [80, 34], [46, 78]];
 let now = 0, spot = 0, typed;
 function step(n) {
@@ -460,30 +497,32 @@ function named() {
   byId("name").blur();
   step(3);
 }
-function heard(text) { if (now === 2 && text) { byId("name").value = text; typed = setTimeout(named, 900); } }
+const INTRO = /^(?:(?:hi|hello|olá)[, ]+)?(?:my name is|my name's|i am|i'm|it's|o meu nome é|chamo-me|eu sou|sou)(?: [oa])? +/i;
+function heard(text) { if (now === 2 && text) { byId("name").value = text.replace(/’/g, "'").replace(INTRO, ""); typed = setTimeout(named, 900); } }
 function thumb() {
+  if (els[cur].querySelector(".gate[inert]")) return;
   if (els[cur].querySelector("#cal")) byId("cal").click();
   else if (els[cur].querySelector("#try") && now === 3) { step(4); setTimeout(() => els[cur].querySelector("#try") && go(cur + 1), 700); }
 }
 function setHand(h) {
-  const say = !h.cam ? "cam" : !h.on ? "off" : h.paused ? "paused" : !h.seen ? "none" : t["s_" + h.hint] ? h.hint : "seen";
+  const say = now === 2 && h.mic && !h.speech ? "speech" : !h.cam ? (B.perms.camera === true && !h.nocam ? "wait" : "cam") : !h.on ? "off" : h.paused ? "paused" : !h.seen ? "none" : t["s_" + h.hint] ? h.hint : "seen";
   if (byId("see")) {
     byId("see").className = "see " + (say === "seen" ? "good" : "");
     byId("see").querySelector("span").textContent = t["s_" + say];
     byId("see").querySelector("button").hidden = say !== "off";
     byId("up").textContent = h.cam && h.on ? t.t_up : t.t_up0;
-    byId("name").placeholder = h.cam && h.on && h.mic ? t.t_p : t.t_type;
+    byId("name").placeholder = !h.mic || !h.speech ? t.t_type0 : h.cam && h.on && !h.paused ? t.t_p : h.keys ? t.t_type : t.t_type0;
   }
   if (byId("hello") && !byId("hello").classList.contains("ok")) {
-    byId("hello").hidden = !h.mic || !(B.ais || []).length;
-    byId("hello").querySelector("span").textContent = h.cam ? t.a_his : t.a_hik;
-    byId("hello").querySelector("i").textContent = h.cam ? "🤙" : "⌘";
+    byId("hello").hidden = !(B.ais || []).length;
+    byId("hello").querySelector("span").textContent = h.cam && h.signs ? t.a_his : t.a_hik;
+    byId("hello").querySelector("i").textContent = h.cam && h.signs ? "🤙" : "⌘";
   }
 }
-function sent() {
+function sent(pasted) {
   if (!els[cur].querySelector("#hello")) return;
   byId("hello").classList.add("ok");
-  byId("hello").querySelector("span").textContent = t.a_sent;
+  byId("hello").querySelector("span").textContent = pasted ? t.a_pasted : t.a_sent;
 }
 setInterval(() => {
   if (cur < 0 || !els[cur].querySelector("#try, #cal, #hello")) return;
@@ -491,13 +530,14 @@ setInterval(() => {
   send({action: "hand", field: f ? [f.x, f.y, f.width, f.height] : null});
 }, 300);
 if (byId("try")) {
-  byId("try").querySelector(".spot").onmousemove = () => { if (now) return; if (++spot < SPOTS.length) place(); else step(1); };
+  const spotEl = byId("try").querySelector(".spot");
+  spotEl.onmousemove = spotEl.onclick = () => { if (now) return; if (++spot < SPOTS.length) place(); else step(1); };
   byId("pinchme").onclick = () => { if (now === 1) { byId("pinchme").classList.add("yes"); setTimeout(() => { byId("pinchme").classList.remove("yes"); step(2); }, 450); } };
-  byId("name").oninput = () => { clearTimeout(typed); if (byId("name").value.trim().length > 1) typed = setTimeout(named, 1800); };
+  byId("name").oninput = () => clearTimeout(typed);      // typing: Return says you're done
 }
 function go(i) {
   i = Math.max(0, Math.min(els.length - 1, i));
-  els.forEach((e, k) => { e.classList.toggle("on", k === i); e.classList.toggle("off", k < i); });
+  els.forEach((e, k) => { e.inert = k !== i; e.classList.toggle("on", k === i); e.classList.toggle("off", k < i); });
   [...dots.children].forEach((d, k) => d.classList.toggle("on", k === i));
   cur = i;
   send({action: "page", cal: !!els[i].querySelector("#cal, #try"), hello: !!els[i].querySelector("#hello")});
@@ -510,12 +550,13 @@ function go(i) {
 }
 document.getElementById("back").onclick = () => go(cur - 1);
 document.getElementById("next").onclick = () => cur === els.length - 1 ? send({action: all ? "close_list" : "close"}) : go(cur + 1);
-document.addEventListener("keydown", e => { if (e.target.id === "name") { if (e.key === "Enter" && e.target.value.trim()) named(); return; }
-  if (e.key === "ArrowRight" || (e.key === "Enter" && !document.activeElement.matches(".ai, .btn:not(#next):not(#back), .spot"))) document.getElementById("next").click();
+document.addEventListener("keydown", e => { if (e.target.id === "name") { if (e.key === "Enter" && e.target.value.trim()) named(); if (e.key !== "Escape") return; }
+  if (e.key === "ArrowRight" || (e.key === "Enter" && !document.activeElement.matches("button"))) document.getElementById("next").click();
   if (e.key === "ArrowLeft") go(cur - 1); if (e.key === "Escape") send({action: all ? "close_list" : "close"}); });
 const login = document.getElementById("login");
 if (login) login.onclick = () => { send({action: "login"}); login.setAttribute("aria-pressed", login.classList.toggle("on")); };
-go(["perms", "finish"].includes(B.page) ? els.findIndex(e => e.querySelector("#" + B.page)) : all ? 0 : B.page || 0);
+if (!all) gates();
+go(all ? 0 : typeof B.page === "string" ? els.findIndex(e => e.querySelector("#" + B.page)) : B.page || 0);
 </script>
 </body>
 </html>

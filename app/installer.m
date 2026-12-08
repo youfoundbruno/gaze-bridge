@@ -144,7 +144,10 @@ static NSString *install(const char *bundle, NSString *folder, void (^progress)(
     }
     /* Not an update: a first install, or the app had been deleted. Settings and calibration
        stay in the home folder, but the welcome guide shows again. */
-    if (!had) unlink([NSHomeDirectory() stringByAppendingPathComponent:@".gaze-bridge/onboarded"].fileSystemRepresentation);
+    if (!had) {
+        unlink([NSHomeDirectory() stringByAppendingPathComponent:@".gaze-bridge/onboarded"].fileSystemRepresentation);
+        unlink([NSHomeDirectory() stringByAppendingPathComponent:@".gaze-bridge/guide.json"].fileSystemRepresentation);
+    }
     return nil;
 }
 

@@ -63,6 +63,7 @@ class Hands:
         self._last_ts = -1
         self.status = {"seen": False, "t": 0.0}
         self.suspect = False     # this detection may be an ear / face edge
+        self.far = False         # the hand is too small in the picture to be sure of
         self.touching = False    # a real hand, resting on your face
         self._wand_arm = None
         self._vee_since = None
@@ -141,7 +142,7 @@ class Hands:
         can't START the wand. face: (x0, y0, x1, y1) of the face, camera coords."""
         score = res.handedness[0][0].score if res.handedness else 1.0
         size = _d(h[0], h[9], ar)
-        if score < 0.6 or size < 0.05:
+        if score < 0.6 or self.far:
             return True
         if face is None:
             return False
@@ -174,10 +175,14 @@ class Hands:
             ts_ms = self._last_ts + 1
         self._last_ts = ts_ms
         res = self.lm.detect_for_video(mp_image, ts_ms)
+        if res.hand_landmarks:               # about 2 m away. A little closer than that to count again
+            self.far = _d(res.hand_landmarks[0][0], res.hand_landmarks[0][9], W / H) < (0.075 if self.far else 0.065)
         self.suspect = bool(res.hand_landmarks) and self._suspect(res, res.hand_landmarks[0], W / H, face)
         self.touching = bool(res.hand_landmarks) and self._touching(res.hand_landmarks[0], W / H, face)
         self._coach(res, now, W, H)
-        if (self.suspect or self.touching) and not self.wand.on and self.gestures:
+        if self.far and bool(res.hand_landmarks):
+            self.status["hint"] = "closer"
+        elif (self.suspect or self.touching) and not self.wand.on and self.gestures:
             self.status["hint"] = "away_face"
         if not res.hand_landmarks:
             with self.lock:
@@ -490,8 +495,8 @@ class Hands:
             self._vee_since = None
         if self.wand.on:
             self._wand_until = now + 1.5
-            self._palm_wand = (self._palm_wand or now) if palm and not self.wand.talking else None
-            if palm and self._palm_wand and now - self._palm_wand > 0.5:      # a pinch may end in an open hand too
+            self._palm_wand = (self._palm_wand or now) if (palm or (self.far and not self.wand.down)) and not self.wand.talking else None
+            if self._palm_wand and now - self._palm_wand > 0.5:      # a pinch may end in an open hand too
                 self._end_wand(ev)
             elif thumb and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
                 self._thumb(thumbs_up, now, ev)   # Return or undo; the pointer waits

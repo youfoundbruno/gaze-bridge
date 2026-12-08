@@ -222,7 +222,7 @@ def notes_window(img, rows_hl=None):
         d.text(S(win[0] + 22, y), t, font=F["tb"] if i == 2 else F["t"], fill=(30, 30, 36))
     x = win[0] + 236
     d.text(S(x, win[1] + 50), "Gaze Bridge ideas", font=F["big"], fill=(20, 20, 26))
-    lines = ["• Look at a button, say “click this”", "• Hold ⌥ and ask Claude about what you see",
+    lines = ["• Look at a button, say “click this”", "• Hold ⌘ and ask Claude about what you see",
              "• Point with a finger to drive the pointer", "• Glance at your phone to copy what you read"]
     for i, t in enumerate(lines):
         d.text(S(x, win[1] + 92 + i * 26), t, font=F["t"], fill=(55, 55, 62))
@@ -261,7 +261,7 @@ def demo_gaze():
         gaze_glow(img, x, y, strength=0.9)
         # push to talk
         if 4.3 <= t < 6.6:
-            glass_pill(img, W / 2, 38, "Listening", "Release ⌥ to send to Claude" if t < 4.9 else "“pin this note”",
+            glass_pill(img, W / 2, 38, "Listening", "Release ⌘ when you're done" if t < 4.9 else "“pin this note”",
                        BLUE, "wave", t, alpha=min(1, (t - 4.3) * 5))
         if 6.6 <= t:
             ripple(img, *pc, (t - 6.6) / 0.6, GREEN)
@@ -269,7 +269,7 @@ def demo_gaze():
         if t < 3.4:
             caption(img, "Your eyes move a soft glow,", "it gets more precise as you settle: screen → window → element")
         elif t < 6.6:
-            caption(img, "Hold ⌥ and talk", "Claude sees what you're looking at — or give a command")
+            caption(img, "Hold ⌘ and talk", "Claude sees what you're looking at — or give a command")
         else:
             caption(img, "“pin this note” → done", "the element under your gaze is pressed for you")
         lab = Image.new("RGBA", img.size, (0, 0, 0, 0))

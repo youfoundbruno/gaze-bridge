@@ -56,7 +56,7 @@ webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► 
 - **macOS 14** or later (the Liquid Glass look needs macOS 26; older versions get a
   frosted fallback).
 - A webcam (the built-in one works; one on top of the screen you look at works best).
-- About **4 GB** free: 1.8 GB for the app and 1.6 GB for the speech model, downloaded on
+- About **2 GB** free. Before macOS 26, also 1.6 GB for the speech model, downloaded on
   first use.
 
 ## Install
@@ -69,6 +69,9 @@ The welcome guide walks you through permissions and calibration. Camera and Scre
 are optional, and it shows what each permission adds:
 
 <img src="docs/permissions.png" width="560" alt="The permissions page: what is allowed, and what you can do with it">
+
+**To remove it:** turn off **Open at Login** in the menu, quit, and move the app to the Trash. Your settings
+and calibration are in `~/.gaze-bridge`, and Whisper, if you used it, in `~/.cache/huggingface`.
 
 ### Or run from source
 
@@ -302,11 +305,12 @@ All of these use the same webcam and stay on your Mac.
   - a quick **pinch** without the wand clicks the element your eyes selected;
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - **two fingers ✌️ flicked sideways** go back (left) or forward (right), in browsers, Finder and other apps with a Back menu item;
-  - an **open hand** ✋ held still for a second, fingers up, pauses eye and hand tracking. The same again resumes;
+  - an **open hand** ✋ held still for a second, fingers up, pauses eye and hand tracking. Lower it and do the same again to resume;
   - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, also while you're in a text field. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it. In a noisy place, menu → **🤙 Only When My Lips Move** (off by default) uses only sound from around the moments your lips move, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used;
   - a **thumbs up** 👍 says yes to a question on screen. Otherwise it goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
   - a **thumbs down** 👎 held for a moment says no to a question on screen. Otherwise it undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
   - an **open hand** held up, then **swiped left or right**, changes desktop (Space), in the same direction as on your trackpad: to the left brings the desktop on the right. With no desktop on that side, it says so.
+  - Each sign counts once: lower your hand before you repeat it. A hand resting on your face doesn't count, and neither does one more than about 2 m away, except for a 👍 or 👎 that answers a question on screen.
 - **iPhone Mirroring** (needs Hand Control for touch; not available in the EU):
   - while it's in front, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe;
   - voice commands (right ⌘): "home", "app switcher", "open Messages on iPhone", "type …";
@@ -445,7 +449,7 @@ from a short list of actions, and can't click or write until you confirm. AI too
 can also ask the local MCP server for your gaze target. The local server only answers tools on your Mac
 that have your key (curl, Shortcuts, the MCP server) and refuses requests from web pages. While you look around,
 screenshots are only kept after an AI tool asked what you look at, for ten minutes each time. Calibration, settings and
-screenshots live in `~/.gaze-bridge/`, which only your account can read. Screenshots sent with a question are
+screenshots live in `~/.gaze-bridge/`, which only your account can read. Screenshots taken while you talk are deleted right away when nothing is sent. Those sent with a question are
 deleted after a week, the others after a day (at the next start). The log never holds what you say or what is on screen.
 The camera turns off while the screen is locked or asleep.
 

@@ -109,7 +109,8 @@ S = {
         listening_cmd="Say a command, or ask {ai} — then release ⌘",
         listening_type="Release ⌘ to write it here  ·  “ask {ai} …” asks instead", listening_win="Release ⌘ to send this window to {ai}",
         no_password="Password field", no_password_sub="Type passwords yourself — nothing was kept or sent",
-        transcribing="Transcribing", transcribing_sub="On this Mac, privately",
+        transcribing="Transcribing", transcribing_sub="On this Mac, privately", transcribing_net="With {now}", no_mic="Microphone is off", no_mic_sub="Menu bar eye → How Gaze Bridge Works… → Microphone",
+        one_key="One key now: right ⌘", one_key_sub="Hold it for a command, to write, or to ask your AI",
         no_shot="No screenshot: allow Screen Recording in System Settings", no_shot_failed="The screenshot didn't work",
         sent="Sent to {ai}", pasted="Ready in {ai} — review and send",
         nothing="Nothing sent", nothing_sub="I didn't hear anything", no_lips_sub="I didn't see you talking",
@@ -184,7 +185,7 @@ S = {
         cam_denied="No camera access", cam_denied_sub="Allow Gaze Bridge in System Settings → Privacy & Security → Camera",
         cam_missing="No camera found", cam_missing_sub="Connect a webcam and it starts by itself",
         not_sent="Not sent — message copied", not_sent_sub="Open the app you talk to and paste it there",
-        camera_on="Camera on", camera_on_sub="Following your eyes again",
+        camera_on="Camera on",
         m_settings="Settings", m_version="Version", m_cam_pick="Camera", m_mic_pick="Microphone", m_auto="Automatic",
         cam_moved="Camera changed", cam_moved_sub="Recalibrate, so it knows where this one sits",
         already="Gaze Bridge is already running", already_sub="Another copy is open, maybe in another user's account. Quit it, then open this one.",
@@ -221,7 +222,7 @@ S = {
         hand_none="Hand not in view", hand_ok="Tracking well",
         hint_raise="Raise your hand in front of the camera", hint_right="Move your hand a little right",
         hint_left="Move your hand a little left", hint_lower="Lower your hand a little",
-        hint_higher="Raise your hand a little", hint_closer="Bring your hand closer to the camera",
+        hint_higher="Raise your hand a little", hint_closer="Move a little closer",
         hint_further="Move your hand back a little", hint_whole="Show your whole hand, palm to the camera",
         hint_away_face="Keep your hand away from your face",
         g_point="☝️  Point — wand: the pointer follows your hand",
@@ -254,7 +255,8 @@ S = {
         listening_cmd="Diga um comando ou pergunte ao {ai} — depois solte o ⌘",
         listening_type="Solte o ⌘ para escrever aqui  ·  “pergunta ao {ai} …” pergunta", listening_win="Solte o ⌘ para enviar esta janela para {ai}",
         no_password="Campo de palavra-passe", no_password_sub="Escreva as palavras-passe à mão — nada foi guardado nem enviado",
-        transcribing="A transcrever", transcribing_sub="Neste Mac, em privado",
+        transcribing="A transcrever", transcribing_sub="Neste Mac, em privado", transcribing_net="Com {now}", no_mic="Microfone desligado", no_mic_sub="Olho na barra de menus → Como funciona… → Microfone",
+        one_key="Agora é só uma tecla: ⌘ direito", one_key_sub="Segure para um comando, escrever ou falar com a IA",
         no_shot="Sem captura: permita a Gravação do ecrã nas Definições do Sistema", no_shot_failed="A captura de ecrã falhou",
         sent="Enviado para {ai}", pasted="Pronto em {ai} — reveja e envie",
         nothing="Nada enviado", nothing_sub="Não ouvi nada", no_lips_sub="Não vi os lábios a mexer",
@@ -322,14 +324,14 @@ S = {
         listening_slider="Diga um número, mais ou menos", more_options="Mais…",
         no_option="Isso não está na lista", no_option_sub="Diga um nome ou número, ou aponte e junte os dedos",
         next_field="Campo seguinte", last_field="Era o último campo", last_field_sub="Use o botão para enviar o formulário",
-        offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida", offer_tap="Continue a olhar para aqui, ou toque em ⌘ direito, para uma calibração rápida", offer_thumb="Continue a olhar para aqui, ou mostre 👍, para uma calibração rápida",
+        offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida", offer_tap="Olhe para aqui, ou toque em ⌘ direito, para calibrar depressa", offer_thumb="Continue a olhar para aqui, ou mostre 👍, para uma calibração rápida",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
         m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — a voz funciona", m_cmd_mouse="Segure o ⌘ direito para escrever num campo ou perguntar sobre uma janela",
-        camera_off="Câmara desligada", camera_off_sub="Segure o ⌘ direito para escrever num campo ou perguntar sobre a janela debaixo do rato",
+        camera_off="Câmara desligada", camera_off_sub="Segure ⌘ direito para escrever, ou perguntar sobre a janela sob o rato",
         cam_denied="Sem acesso à câmara", cam_denied_sub="Permita o Gaze Bridge em Definições do Sistema → Privacidade e segurança → Câmara",
         cam_missing="Nenhuma câmara encontrada", cam_missing_sub="Ligue uma webcam e começa sozinho",
         not_sent="Não enviado — mensagem copiada", not_sent_sub="Abra a app com que fala e cole lá",
-        camera_on="Câmara ligada", camera_on_sub="A seguir o olhar outra vez",
+        camera_on="Câmara ligada",
         m_settings="Definições", m_version="Versão", m_cam_pick="Câmara", m_mic_pick="Microfone", m_auto="Automático",
         cam_moved="Câmara mudada", cam_moved_sub="Calibre de novo, para saber onde esta está",
         already="O Gaze Bridge já está aberto", already_sub="Há outra cópia aberta, talvez na conta de outro utilizador. Feche-a e abra esta.",
@@ -366,7 +368,7 @@ S = {
         hand_none="Mão fora de vista", hand_ok="A seguir bem",
         hint_raise="Levante a mão à frente da câmara", hint_right="Mova a mão um pouco para a direita",
         hint_left="Mova a mão um pouco para a esquerda", hint_lower="Baixe um pouco a mão",
-        hint_higher="Levante um pouco a mão", hint_closer="Aproxime a mão da câmara",
+        hint_higher="Levante um pouco a mão", hint_closer="Aproxime-se um pouco",
         hint_further="Afaste um pouco a mão", hint_whole="Mostre a mão inteira, palma para a câmara",
         hint_away_face="Afaste a mão da cara",
         g_point="☝️  Apontar — varinha: o ponteiro segue a mão",
@@ -1934,9 +1936,13 @@ class Onboarding:
         }.items()}
         boot = dict(lang=ui_language(), icons=icons, page=page, perms=self.app.permissions(),
                     launcher="" if APP_PATH else self.app.launcher_name(), login=login_enabled() if APP_PATH else None,
-                    ais=self.ais(), ai=self.app.st.ai.id if self.app.st.ai else None)
+                    ais=self.ais(), ai=self.app.st.ai.id if self.app.st.ai else None,
+                    calibrated=bool(self.app.st.model.ready), online=bool(self.app.st.speech.engine.online))
         html = html.replace("/*BOOT*/", "window.BOOT = " + json.dumps(boot) + ";")
         self.web.loadHTMLString_baseURL_(html, None)
+        self.front()
+
+    def front(self):
         NSApp.activateIgnoringOtherApps_(True)
         self.win.makeKeyAndOrderFront_(None)
         self.win.orderFrontRegardless()      # a menu bar app doesn't always get to the front by itself

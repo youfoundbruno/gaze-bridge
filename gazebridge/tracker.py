@@ -209,15 +209,16 @@ class State:
 
     def pointer_mode(self) -> bool:
         """The mouse pointer (or the wand), not your eyes, says what you mean."""
-        return not self.eyes_on or self.stopped or self.wand_on()
+        return not self.eyes_on or self.camera_off() or self.wand_on() \
+            or not (self.model.ready or self.headptr is not None or self.args.mouse_as_gaze)
 
     def asked(self) -> float | None:
         """Since when something is asked on screen that a thumb can answer."""
         return (VOICE.waiting() if VOICE is not None else None) or self.offered or self.cal_page
 
     def camera_off(self) -> bool:
-        """Turned off, or nothing needs it: the voice keys go by the keyboard and the mouse."""
-        return (self.stopped or not self.camera_needed()) and not self.args.mouse_as_gaze
+        """Turned off, not allowed, or nothing needs it: the voice keys go by the keyboard and the mouse."""
+        return (self.stopped or bool(self.cam_problem) or not self.camera_needed()) and not self.args.mouse_as_gaze
 
     def wand_on(self) -> bool:
         return HANDS is not None and HANDS.wand.on
@@ -1180,7 +1181,7 @@ def do_gesture(st: State, ev):
     if kind == "talk":
         st.ui_queue.put(("press", None))
         if VOICE is None:
-            return
+            return hud(st, "no_mic") if val else None
         if val:
             ch, held = st.choice, st.control
             c = ch["control"] if ch else held[1] if held else None
@@ -1200,7 +1201,7 @@ def do_gesture(st: State, ev):
         return
     if kind == "ask":                                      # the call sign: like holding right Option
         if VOICE is None:
-            return
+            return hud(st, "no_mic") if val else None
         if val:
             if st.choice is not None:
                 close_choice(st)
@@ -1522,6 +1523,8 @@ class UI:
         "stt_net": ("wifi.slash", "#ff9f0a", "stt_net", "stt_net_sub", None, 5.0),
         "stt_service": ("exclamationmark.icloud", "#ff9f0a", "stt_service", "stt_net_sub", None, 5.0),
         "model_loading": ("waveform", "#ff9f0a", "model_loading", "model_loading_sub", None, 4.0),
+        "no_mic": ("mic.slash.fill", "#ff9f0a", "no_mic", "no_mic_sub", None, 4.0),
+        "one_key": ("command", "#0a84ff", "one_key", "one_key_sub", None, 7.0),
         "mic_error": ("mic.slash.fill", "#ff9f0a", "mic_error", None, None, 2.6),
         "imprecise_el": ("scope", "#ff9f0a", "imprecise_el", "imprecise_sub", None, 2.8),
         "imprecise_win": ("scope", "#ff9f0a", "imprecise_win", "imprecise_sub", None, 2.8),
@@ -1572,7 +1575,7 @@ class UI:
         "eyes_off": ("eye.slash.fill", "#8e8e93", "eyes_off", "eyes_off_sub", None, 3.0),
         "not_sent": ("doc.on.clipboard", "#ff9f0a", "not_sent", "not_sent_sub", None, 5.0),
         "camera_off": ("video.slash.fill", "#8e8e93", "camera_off", "camera_off_sub", None, 3.0),
-        "camera_on": ("video.fill", "#30d158", "camera_on", "camera_on_sub", None, 2.5),
+        "camera_on": ("video.fill", "#30d158", "camera_on", None, None, 2.5),
         "demo_on": ("record.circle", "#ff453a", "demo_on", "demo_on_sub", None, 3.5),
         "demo_off": ("eye.slash", "#8e8e93", "demo_off", "demo_off_sub", None, 3.0),
         "desk_none": ("iphone.gen3", "#ff9f0a", "desk_none", "desk_none_sub", None, 4.0),
@@ -1703,7 +1706,7 @@ class UI:
 
     def _save_settings(self):
         st = self.st
-        cfg = dict(glow=self.glow.visible if self.glow else True, glow_follow=self.glow.follow if self.glow else True,
+        cfg = dict(one_key=True, glow=self.glow.visible if self.glow else True, glow_follow=self.glow.follow if self.glow else True,
                    hints=st.conf.guidance, lips_only=st.lip_check, signs=st.signs, head_help=st.refine.on if st.refine is not None else self._cfg.get("head_help", True),
                    bold=self.bold, gestures=HANDS.gestures if HANDS is not None else self._cfg.get("gestures", True),
                    phone=st.phone_on, phone_mirror=st.phone_mirror, air_touch=st.air_touch, air_write=st.air_write,
@@ -1832,6 +1835,8 @@ class UI:
                     self._calib_finish(cancel=True)
                 st.gaze = None
                 self.show_guide(None)
+            if st.eyes_on and st.stopped:
+                self.__do_cmd("stop")                # it needs the camera
             self.show_hud({"kind": "eyes_on" if st.eyes_on else "eyes_off"})
             self.ask_camera_if_new()
             if st.eyes_on and not st.model.ready and not st.stopped and not st.args.mouse_as_gaze \
@@ -1920,6 +1925,8 @@ class UI:
             if HANDS is None:
                 return self.show_hud({"kind": "no_hands"})
             HANDS.gestures = not HANDS.gestures
+            if HANDS.gestures and st.stopped:
+                self.__do_cmd("stop")                # it needs the camera
             self.show_hud({"kind": "gestures_on" if HANDS.gestures else "gestures_off"})
             self.ask_camera_if_new()
         elif name == "phone":
@@ -2103,13 +2110,18 @@ class UI:
     def onboarding_message(self, msg):
         self.st.ui_queue.put(("onboard", msg))
 
+    @staticmethod
+    def _page(msg):
+        """Where the guide goes on if macOS restarts the app."""
+        return msg.get("page") if msg.get("page") in ("try", "ais", "cal") else "perms"
+
     def _onboarding_message(self, msg):
         st = self.st
         a = msg.get("action")
         if a == "settings":
             self.N.open_settings(msg.get("pane"))
         elif a == "ask":
-            self._guide(page="perms")
+            self._guide(page=self._page(msg))
             self.ask_permission(msg.get("kind"))
         elif a == "perms":
             st.start_parts()
@@ -2119,7 +2131,7 @@ class UI:
             if self.onboarding.win.isVisible() and not (permissions.allowed("screen") and permissions.allowed("input")):
                 threading.Thread(target=permissions.look_again, daemon=True).start()
         elif a == "reopen" and self.N.APP_PATH:
-            self._guide(page="perms")
+            self._guide(page=self._page(msg))
             self.reopen()
         elif a == "login":
             self._do_cmd("login")
@@ -2143,7 +2155,9 @@ class UI:
             self.onboarding.tell("setHand", dict(
                 cam=HANDS is not None and not st.stopped and not st.cam_problem and permissions.allowed("camera") is True,
                 on=HANDS is not None and HANDS.gestures, paused=st.paused, seen=seen,
-                hint=HANDS.status.get("hint") if seen else None, mic=VOICE is not None))
+                hint=HANDS.status.get("hint") if seen else None, mic=VOICE is not None,
+                speech=VOICE is not None and VOICE.model_ready, keys=st.keys_on(), nocam=st.stopped or st.cam_problem == "cam_missing",
+                signs=HANDS is not None and not st.paused and (HANDS.gestures or HANDS.signs)))
         elif a == "hands_on":
             if HANDS is not None and not HANDS.gestures:
                 self._do_cmd("gestures")
@@ -2159,6 +2173,8 @@ class UI:
             self.show_onboarding("gestures")
         elif a == "close_list":
             self.onboarding.close()
+        elif a == "calibrate" and st.cam_problem == "cam_missing":      # nothing to calibrate with: stay here
+            self.show_hud({"kind": "cam_missing"})
         elif a in ("close", "calibrate"):
             st.cal_page = st.try_field = None
             (HOME / "onboarded").touch()
@@ -2170,12 +2186,15 @@ class UI:
                 self._cal_when_ready = True          # once you've clicked Allow
                 return self.ask_permission("camera")
             if a == "calibrate":
-                if not st.eyes_on:
-                    st.eyes_on = True
-                    self._save_settings()
-                def start():
+                st.eyes_on, st.stopped = True, False
+                self._save_settings()
+                def start(tries=12):
+                    if st.cam_problem and tries:                   # only just allowed, or turned on again
+                        return self.root.after(500, lambda: start(tries - 1))
                     self.start_calibration("all")
-                    self._guide_after = self.calib is not None     # then its last page
+                    self._guide_after = self.calib is not None     # then the guide again
+                    if self.calib is None:
+                        self.root.after(2600, lambda: self.show_onboarding("cal"))
                 self.root.after(700, start)
 
     def check_displays(self):
@@ -2232,8 +2251,9 @@ class UI:
         kind = ev.get("kind")
         ob = self.onboarding
         if kind in ("sent", "pasted") and ob is not None and ob.win.isVisible() and self._guide_hello:
-            ob.tell("sent")                           # your hello: see the answer, then the guide again
-            self.root.after(5000, lambda: ob.win.isVisible() and ob.win.orderFrontRegardless())
+            ob.tell("sent", kind == "pasted")         # your hello: see the answer, then the guide again
+            if kind == "sent":
+                self.root.after(5000, lambda: ob.win.isVisible() and self._guide_hello and ob.front())
         d = self.N.active_display(self.st)
         if kind == "listening":
             self.listening = True
@@ -2250,6 +2270,8 @@ class UI:
         if spec is None:
             return
         icon, tint, title, sub, acc, secs = spec
+        if kind == "transcribing" and self.st.speech.engine.online:
+            sub = "transcribing_net"
         subtitle = self._t(sub) if sub else ""
         title = self._t(title)
         text = (ev.get("text") or "").strip()
@@ -2701,7 +2723,7 @@ class UI:
 
     def _calib_finish(self, cancel=False):
         c, st = self.calib, self.st
-        st.collecting = None
+        st.collecting, self._cal_ok = None, False
         if c is None:
             return
         self.calscreen.close()
@@ -2709,7 +2731,7 @@ class UI:
         st.calibrating = False
         if self._guide_after:
             self._guide_after = False
-            self.root.after(2600, lambda: self.show_onboarding("finish"))
+            self.root.after(2600, lambda: self.show_onboarding("levels" if self._cal_ok else "cal"))
         if cancel:
             log("calibration cancelled")
             self.show_hud({"kind": "cancelled"})
@@ -2758,6 +2780,7 @@ class UI:
         if c["mode"] == "quick":
             log(f"quick calibration: {len(st.model.screens[c['disp']].spots)} extra head position(s) on display {c['disp']}")
             return self.show_hud({"kind": "cal_done"})
+        self._cal_ok = True
         log(f"calibrated with {n} samples:")
         st.log_quality()
         self.show_hud({"kind": "cal_done"})
@@ -2804,7 +2827,8 @@ def voice_keys(st, args, voice):
     def on_start(m):
         if m == "write" and (st.stopped or not (HANDS.gestures and st.air_write)):     # needs the camera
             return False
-        if m != "write" and VOICE is None:                     # no microphone
+        if m != "write" and VOICE is None:
+            hud(st, "no_mic")
             return False
         return WRITER.begin() if m == "write" else VOICE.begin("mouse" if m == "command" and st.camera_off() else m)
 
@@ -3038,12 +3062,13 @@ def main():
     p = permissions.status()
     if not (HOME / "onboarded").exists() or args.onboarding:
         ui.root.after(600, ui.show_onboarding)               # it asks for permissions and offers calibration
-    elif not st.stopped and (not p["accessibility"] or not p["input"] or (args.voice and p["microphone"] is None)
-                             or (st.camera_needed() and not args.mouse_as_gaze and p["camera"] is None)):
+    elif not st.stopped and (not p["accessibility"] or not p["input"] or (args.voice and p["microphone"] is None)):
         ui.root.after(600, lambda: ui.show_onboarding("perms"))
     elif not args.mouse_as_gaze and not st.stopped and st.eyes_on and p["camera"] \
-            and (args.calibrate or not st.model.ready):
+            and args.calibrate:
         ui.root.after(2500, lambda: st.ui_queue.put(("calibrate", "all")))
+    elif ui._cfg and "one_key" not in ui._cfg:               # updated from when right ⌥ was the key to talk
+        ui.root.after(3000, lambda: (ui.show_hud({"kind": "one_key"}), ui._save_settings()))
     try:
         ui.run()
     except KeyboardInterrupt:
