@@ -30,7 +30,7 @@ def main():
             elif cmd == "use_element":
                 info = {"result": macos.use_element(q["batch"], int(q["n"]), q["how"])}
             elif cmd == "control":
-                info = controls.at(float(q["x"]), float(q["y"]))
+                info = controls.at(float(q["x"]), float(q["y"])) or controls.hidden_field_at(float(q["x"]), float(q["y"]))
                 if info.get("pid") == own_pid:
                     info = {}
             elif cmd == "options":

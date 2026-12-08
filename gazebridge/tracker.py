@@ -946,6 +946,8 @@ def find_control(st: State, p):
         c = AX.call({"cmd": "control", "x": p[0], "y": p[1]}, 0.9)
     if not c.get("kind"):
         return
+    if c.get("blind"):
+        log("wand: pinch on a hidden search box, hold to talk to it")
     st.control = (p, c)
     w = HANDS.wand
     if VOICE is not None and w.pending is not None and w.pending[1] == p:

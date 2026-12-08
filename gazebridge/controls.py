@@ -97,6 +97,30 @@ def _before(el) -> str:
 HIDDEN_FIELD_APPS = {"com.spotify.client"}
 
 
+def hidden_field_at(x, y, log=None) -> dict:
+    """In an app that hides its fields (Spotify), the search box: the top-middle strip of its
+    window. A pinch held there talks to it instead of dragging; anywhere else is untouched."""
+    el = macos.find_element_at(x, y)
+    if el is None:
+        return {}
+    err, pid = macos.AXUIElementGetPid(el, None)
+    app = macos.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid) if err == 0 else None
+    bundle = str(app.bundleIdentifier()) if app and app.bundleIdentifier() else None
+    if bundle not in HIDDEN_FIELD_APPS:
+        return {}
+    win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+    w = _frame(win) if win is not None else None
+    if not w:
+        return {}
+    rx, ry = (x - w[0]) / max(w[2], 1), y - w[1]
+    if log:
+        log(f"hidden field check: {rx:.2f} across, {ry:.0f} pt down the window")
+    if not (0.2 <= rx <= 0.8 and 0 <= ry <= 80):
+        return {}
+    return dict(kind="text", blind=True, frame=[x - 110, y - 16, 220, 32], window=w, name="",
+                bundle_id=bundle, pid=pid, type=None, one_line=True)
+
+
 def focused(own_pid=None, pid=None) -> dict:
     """The text field that has the keyboard, like at(); {kind: "secret"} for a password, {} when
     you're not in one (or it can only be read), {own: True} in our own window."""
