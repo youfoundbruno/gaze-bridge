@@ -46,6 +46,7 @@ class Hands:
         self.lm = vision.HandLandmarker.create_from_options(opts)
         self.lock = threading.Lock()
         self.gestures = False
+        self.signs = False       # Hand Control off: only the call sign and thumbs up or down
         self.palm_only = False   # while paused: only the open palm (resume) counts
         self.writing = False
         self.strokes: list[list[tuple[float, float]]] = []
@@ -83,7 +84,7 @@ class Hands:
 
     @property
     def active(self):
-        return self.writing or self.gestures or self.touch_frame is not None
+        return self.writing or self.gestures or self.signs or self.touch_frame is not None
 
     def release(self):
         """Let go of the mouse (camera thread, when tracking pauses or stops)."""
@@ -176,7 +177,7 @@ class Hands:
         u, v = float(np.clip(u, 0, 1)), float(np.clip(v, 0, 1))
 
         dropped = []
-        if self.asking and (self.writing or self.touch_frame is not None or not self.gestures):
+        if self.asking and (self.writing or self.touch_frame is not None or not (self.gestures or self.signs)):
             self.asking, dropped = False, [("ask", None)]
         with self.lock:
             self.tip = (u, v)
@@ -200,7 +201,7 @@ class Hands:
             return dropped
         if self.air.down:
             self.air.update(None, None, False)
-        if not self.gestures:
+        if not (self.gestures or self.signs):
             return dropped
         return self._gestures(h, ar, pinch, ext, u, v, now)
 
@@ -331,8 +332,8 @@ class Hands:
            pinch tap (no wand)       -> click the element your eyes selected
            two fingers up, move      -> scroll
            open palm, hold 1 s       -> pause / resume
-           thumbs up, hold 0.6 s     -> next field of a form, else Return (send / confirm)
-           thumbs down, hold 0.7 s   -> undo
+           thumbs up, hold 0.6 s     -> next field of a form, else Return (send / confirm); yes to a question on screen
+           thumbs down, hold 0.7 s   -> undo; no to a question on screen
            two fingers, flick aside  -> left: back, right: forward
            call sign, held up        -> talk to your AI; lower it to send, thumbs down to cancel
            open hand, fast sideways  -> next / previous desktop (Space)"""
@@ -368,6 +369,13 @@ class Hands:
                 self._wand_until = now + 1.5
                 self._thumb_since = self._down_since = self._palm_since = self._point_since = self._wand_arm = None
                 return ev
+
+        if not self.gestures:                      # only the signs
+            if (thumbs_up or thumbs_down) and not self.suspect:
+                self._thumb(thumbs_up, now, ev)
+            else:
+                self._thumb_since = self._down_since = None
+            return ev
 
         # ---- wand: knuckle-anchored so pinching doesn't move the pointer
         wx, wy = 1 - h[5].x, h[5].y

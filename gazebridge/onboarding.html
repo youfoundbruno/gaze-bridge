@@ -97,7 +97,12 @@
   .perms h3 { font: 600 12px -apple-system; color: var(--sub); margin: 14px 0 2px; }
   .perms h3:first-child { margin-top: 0; }
   .pp p.lead { margin-bottom: 14px; } .pp h2 { margin-top: 0; }
-  .perm { display: flex; align-items: center; gap: 12px; padding: 8px 2px; min-height: 36px; border-bottom: .5px solid var(--line); }
+  .can { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 8px; }
+  .can div { font-size: 12px; line-height: 1.3; transition: opacity .3s; }
+  .can img { display: block; width: 24px; height: 24px; margin-bottom: 5px; transition: filter .3s; }
+  .can .no img { filter: grayscale(1); opacity: .4; } .can .no b { color: var(--sub); }
+  .can b { display: block; font-weight: 600; } .can span { color: var(--accent); font-size: 11px; }
+  .perm { display: flex; align-items: center; gap: 12px; padding: 5px 2px; min-height: 34px; border-bottom: .5px solid var(--line); }
   .perm > img { width: 24px; height: 24px; }
   .perm .dot { width: 20px; height: 20px; margin: 2px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--line); }
   .perm.next .dot { box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 4px rgba(10,132,255,.16); }
@@ -175,6 +180,7 @@ const L = {
   p_focus: "brings the window forward", p_type: "types the rest of the sentence", p_send: "presses Return",
   p_pin: "remembers this for your AI", p_rec: "re-centres on a dot", p_cal: "runs calibration again",
   pe_t: "A few permissions", pe_s: "Click Allow on each one, and macOS asks you.", pe_l: "They're given to the app that started Gaze Bridge:",
+  can: "What you can do", can_talk: "Talk to your AI", can_write: "Write by voice", can_see: "Share the screen", can_look: "Look to select", can_hand: "Point to click",
   pe_req: "Required", pe_opt: "Optional",
   pe_cam: "Camera", pe_cam_s: "to follow your eyes and hand — nothing is recorded",
   pe_mic: "Microphone", pe_mic_s: "to hear you, only while you hold the talk key",
@@ -186,7 +192,7 @@ const L = {
   a_t: "Who do you want to talk to?", a_s: "Found on this Mac. Pick one — you can switch any time from the menu bar.",
   a_none: "No AI app found yet. Install one, such as Claude, ChatGPT or Cursor, and it shows up here.", a_look: "Look Again",
   a_term: "in Terminal", a_n: "It gets what you say, a screenshot, and the names of buttons and fields in the window you mean.",
-  k_t: "Teach it your eyes", k_s: "Sit the way you usually do and look at 13 dots on each screen. It works best from that spot, and tells you if you drift far from it.",
+  k_t: "Teach it your eyes", k_s: "Keep your head still and follow 13 dots on each screen with only your eyes. It works best from that spot, and tells you if you drift far from it.",
   k_1: "About half a minute per screen", k_2: "Sit as you normally do, face well lit", k_3: "Recalibrate any time from the menu bar",
   calibrate: "Calibrate Now",
   x_t: "Hand Control", x_s: "Turn it on from the menu bar. It works with Eye Control or on its own.",
@@ -216,6 +222,7 @@ const L = {
   p_focus: "traz a janela à frente", p_type: "escreve o resto da frase", p_send: "carrega em Enter",
   p_pin: "guarda isto para a sua IA", p_rec: "recentra num ponto", p_cal: "calibra de novo",
   pe_t: "Algumas permissões", pe_s: "Clique em Permitir em cada uma e o macOS pergunta-lhe.", pe_l: "São dadas à app que iniciou o Gaze Bridge:",
+  can: "O que pode fazer", can_talk: "Falar com a IA", can_write: "Escrever por voz", can_see: "Mostrar o ecrã", can_look: "Olhar e escolher", can_hand: "Apontar e clicar",
   pe_req: "Necessárias", pe_opt: "Opcional",
   pe_cam: "Câmara", pe_cam_s: "para seguir os olhos e a mão — nada é gravado",
   pe_mic: "Microfone", pe_mic_s: "para o ouvir, só enquanto mantém a tecla de falar",
@@ -227,7 +234,7 @@ const L = {
   a_t: "Com quem quer falar?", a_s: "Encontradas neste Mac. Escolha uma — pode mudar quando quiser na barra de menus.",
   a_none: "Ainda não há nenhuma app de IA. Instale uma, como o Claude, o ChatGPT ou o Cursor, e aparece aqui.", a_look: "Procurar outra vez",
   a_term: "no Terminal", a_n: "Recebe o que diz, uma captura de ecrã e os nomes dos botões e campos da janela a que se refere.",
-  k_t: "Ensine-lhe os seus olhos", k_s: "Sente-se como habitualmente e olhe para 13 pontos em cada ecrã. Funciona melhor a partir daí, e avisa se se afastar muito.",
+  k_t: "Ensine-lhe os seus olhos", k_s: "Mantenha a cabeça quieta e siga 13 pontos em cada ecrã só com os olhos. Funciona melhor a partir daí, e avisa se se afastar muito.",
   k_1: "Cerca de meio minuto por ecrã", k_2: "Sente-se como habitualmente, cara bem iluminada", k_3: "Recalibre quando quiser na barra de menus",
   calibrate: "Calibrar agora",
   x_t: "Controlo com a mão", x_s: "Ligue-o na barra de menus. Funciona com o controlo com os olhos ou sozinho.",
@@ -251,7 +258,12 @@ const cmdRows = B.lang === "pt"
     ["recenter · recentra", t.p_rec], ["recalibrate", t.p_cal]];
 
 const permRows = [["microphone", t.pe_mic, t.pe_mic_s], ["accessibility", t.pe_ax, t.pe_ax_s], ["input", t.pe_in, t.pe_in_s],
-  ["camera", t.pe_cam, t.pe_cam_s], ["screen", t.pe_scr, t.pe_scr_s, true]];      // true: optional
+  ["camera", t.pe_cam, t.pe_cam_s, true], ["screen", t.pe_scr, t.pe_scr_s, true]];      // true: optional
+
+const permName = Object.fromEntries(permRows.map(r => [r[0], r[1]]));
+const voice = ["microphone", "accessibility", "input"];
+const canDo = [["chat", t.can_talk, voice], ["cmd", t.can_write, voice], ["layers", t.can_see, [...voice, "screen"]],
+  ["eye", t.can_look, ["accessibility", "camera"]], ["pinch", t.can_hand, ["accessibility", "camera"]]];
 
 const pages = [
  () => `${img("eye","hero")}<h1>${t.w_t}</h1><p class="lead">${t.w_s}</p>
@@ -276,7 +288,7 @@ const pages = [
  () => `${img("cmd","icon")}<h2>${t.m_t}</h2><p class="lead">${t.m_s}</p>
    <div class="keys"><div class="key wide press"><span class="g">⌘</span><span class="l">COMMAND · ${t.hold}</span></div></div>
    <div class="phr">${cmdRows.map(r => `<div class="ph"><code>${r[0]}</code><span>${r[1]}</span></div>`).join("")}</div>`,
- () => `<div class="pp" style="width:100%;display:flex;flex-direction:column;align-items:center">${img("lock","icon")}<h2>${t.pe_t}</h2><p class="lead">${t.pe_s}${B.launcher ? ` ${t.pe_l} <b>${B.launcher}</b>.` : ""}</p>
+ () => `<div class="pp" style="width:100%;display:flex;flex-direction:column;align-items:center"><h2>${t.pe_t}</h2><p class="lead">${t.pe_s}${B.launcher ? ` ${t.pe_l} <b>${B.launcher}</b>.` : ""}</p>
    <div class="perms" id="perms"></div><p class="note" id="reopen" hidden>${t.reopen_s} <button class="btn primary small" onclick="send({action:'reopen'})">${t.reopen}</button></p></div>`,
  () => `${img("chat","icon")}<h2>${t.a_t}</h2><p class="lead">${t.a_s}</p>
    <div class="ais" id="ais"></div><p class="note">${t.a_n}</p>`,
@@ -324,7 +336,11 @@ function setPerms(p) {
           : `<button class="btn small${k === next && !again ? " primary" : ""}" onclick="send({action:'ask',kind:'${k}'})">${label}</button>`) + `</div>`;
   };
   document.getElementById("perms").innerHTML = `<h3>${t.pe_req}</h3>` + permRows.filter(r => !r[3]).map(row).join("") +
-    `<h3>${t.pe_opt}</h3>` + permRows.filter(r => r[3]).map(row).join("");
+    `<h3>${t.pe_opt}</h3>` + permRows.filter(r => r[3]).map(row).join("") +
+    `<h3>${t.can}</h3><div class="can">` + canDo.map(([icon, name, needs]) => {
+      const miss = needs.filter(k => p[k] !== true);
+      return `<div class="${miss.length ? "no" : ""}">${img(icon)}<b>${name}</b>${miss.length ? `<span>+ ${permName[miss[0]]}</span>` : ""}</div>`;
+    }).join("") + `</div>`;
   document.getElementById("reopen").hidden = !p.reopen;
 }
 setInterval(() => { if (cur >= 0 && els[cur].querySelector("#perms")) send({action: "perms"}); }, 2000);

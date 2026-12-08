@@ -107,6 +107,8 @@ S = {
     "en": dict(
         listening="Listening", listening_ai="Release ⌥ to send to {ai}", listening_hand="Lower your hand to send to {ai} · 👎 cancels", listening_field="Release the pinch to write it here",
         listening_cmd="Say a command — release ⌘ when done",
+        listening_type="Release ⌘ to write it here", listening_win="Release ⌘ to send this window to {ai}",
+        no_password="Password field", no_password_sub="Type passwords yourself — nothing was kept or sent",
         transcribing="Transcribing", transcribing_sub="On this Mac, privately",
         no_shot="No screenshot: allow Screen Recording in System Settings", no_shot_failed="The screenshot didn't work",
         sent="Sent to {ai}", pasted="Ready in {ai} — review and send",
@@ -130,6 +132,7 @@ S = {
         usual="Back to your usual spot", usual_sub="Your head drifted from where you calibrated",
         thinking="Working out what you mean", thinking_sub="{ai} reads this window's buttons and fields",
         confirm_click="Click “{what}”?", confirm_type="Write “{what}”?",
+        confirm_hand="👍 or tap right ⌘ to do it  ·  👎 cancels",
         confirm_sub="Tap right ⌘ to do it  ·  or hold it and say “yes”",
         changed="Not done", changed_sub="The window changed. Say it again",
         ai_failed="{ai} couldn't answer", not_running="{ai} isn't open — message copied",
@@ -143,7 +146,7 @@ S = {
         m_voice_only="Voice only — camera off", m_hands_only="Following your hand",
         m_following="Following your gaze", m_paused="Paused", m_screen="Screen", m_precision="Precision",
         lv_element="element", lv_window="window", lv_screen="screen", lv_none="—",
-        m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command", m_lips="🤙 Only When My Lips Move",
+        m_talk="Hold right ⌥ to talk", m_cmd="Hold right ⌘ for a command", m_signs="Hand Signs: 🤙 👍 👎", m_lips="🤙 Only When My Lips Move",
         m_glow="Show Gaze Glow", m_follow="Glow Follows Your Eyes", m_head="Head Helps Move the Pointer", m_bold="Bolder Element Selection", m_hints="Show Hints", m_cursor="Pointer Follows Gaze",
         m_scroll="Scroll by Looking at Edges", m_recenter="Recenter", m_recal="Recalibrate…", m_quick="Quick Calibration", m_cal="Calibration",
         m_over="Start Over", m_erase="Erase All Calibration and Begin Again",
@@ -173,10 +176,10 @@ S = {
         listening_slider="Say a number, more or less", more_options="More…",
         no_option="That's not on the list", no_option_sub="Say a name or number, or pinch one",
         next_field="Next field", last_field="That was the last field", last_field_sub="Pinch the button to send the form",
-        offer_far="New position?", offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration", offer_tap="Keep looking here, or tap right ⌘, for a quick calibration",
+        offer_far="New position?", offer="Sitting differently?", offer_sub="Keep looking here for a quick calibration", offer_tap="Keep looking here, or tap right ⌘, for a quick calibration", offer_thumb="Keep looking here, or show 👍, for a quick calibration",
         m_demo="Demo Mode (Show in Recordings)", m_login="Open at Login",
-        m_turn_off="Turn Off Camera", m_turn_on="Turn On Camera", m_off="Camera off — nothing is running",
-        camera_off="Camera off", camera_off_sub="Gaze Bridge is idle. Turn it back on from the menu bar",
+        m_turn_off="Turn Off Camera", m_turn_on="Turn On Camera", m_off="Camera off — voice keys still work", m_cmd_mouse="Hold right ⌘ to write in a field, or ask about a window",
+        camera_off="Camera off", camera_off_sub="Hold right ⌘ to write in a field, or ask about the window under the mouse",
         cam_denied="No camera access", cam_denied_sub="Allow Gaze Bridge in System Settings → Privacy & Security → Camera",
         cam_missing="No camera found", cam_missing_sub="Connect a webcam and it starts by itself",
         not_sent="Not sent — message copied", not_sent_sub="Open the app you talk to and paste it there",
@@ -186,10 +189,10 @@ S = {
         already="Gaze Bridge is already running", already_sub="Another copy is open, maybe in another user's account. Quit it, then open this one.",
         m_camera="Show Camera", m_howto="How Gaze Bridge Works…", m_pause="Pause Tracking",
         m_quit="Quit Gaze Bridge",
-        cal_title="Calibration", cal_intro="Sit the way you usually do and stay there.",
+        cal_title="Calibration", cal_intro="Keep your head still and move only your eyes.",
         cal_intro2="Look at each dot until it fades.   Esc cancels.",
         cal_recenter="Look at the dot", cal_switch="Now this screen",
-        cal_switch_sub="Turn to it the way you normally would",
+        cal_switch_sub="Turn your head to it, then move only your eyes",
         cal_done="Calibrated", cal_failed="Calibration didn't work",
         cal_failed_sub="Make sure your face is visible and well lit",
         camera="Camera",
@@ -226,9 +229,9 @@ S = {
         g_tap="🤏  Quick pinch — click what your eyes selected",
         g_palm="✋  Open palm, hold 1 s — pause / resume",
         g_call="🤙  Call me, held up — talk to your AI",
-        g_thumb="👍  Thumbs up — next field, or Return",
+        g_thumb="👍  Thumbs up — next field, Return, or yes",
         g_vee="✌️  Two fingers up or down — scroll (also leaves the wand)",
-        g_down="👎  Thumbs down — undo",
+        g_down="👎  Thumbs down — undo, or no",
         g_flick="✌️  Two fingers flicked left / right — back / forward",
         g_swipe="✋  Fast sideways swipe — next / previous desktop",
         g_drop="📲  Drag onto “Send to iPhone” — AirDrop",
@@ -248,6 +251,8 @@ S = {
     "pt": dict(
         listening="A ouvir", listening_ai="Solte o ⌥ para enviar para {ai}", listening_hand="Baixe a mão para enviar para {ai} · 👎 cancela", listening_field="Abra os dedos para escrever aqui",
         listening_cmd="Diga um comando — solte o ⌘ no fim",
+        listening_type="Solte o ⌘ para escrever aqui", listening_win="Solte o ⌘ para enviar esta janela para {ai}",
+        no_password="Campo de palavra-passe", no_password_sub="Escreva as palavras-passe à mão — nada foi guardado nem enviado",
         transcribing="A transcrever", transcribing_sub="Neste Mac, em privado",
         no_shot="Sem captura: permita a Gravação do ecrã nas Definições do Sistema", no_shot_failed="A captura de ecrã falhou",
         sent="Enviado para {ai}", pasted="Pronto em {ai} — reveja e envie",
@@ -271,6 +276,7 @@ S = {
         usual="Volte à posição habitual", usual_sub="A cabeça afastou-se de onde calibrou",
         thinking="A perceber o que quer", thinking_sub="{ai} lê os botões e campos desta janela",
         confirm_click="Clicar em “{what}”?", confirm_type="Escrever “{what}”?",
+        confirm_hand="👍 ou toque em ⌘ direito para fazer  ·  👎 cancela",
         confirm_sub="Toque no ⌘ direito para fazer  ·  ou mantenha-o e diga “sim”",
         changed="Não foi feito", changed_sub="A janela mudou. Diga outra vez",
         ai_failed="{ai} não respondeu", not_running="{ai} não está aberto — mensagem copiada",
@@ -284,7 +290,7 @@ S = {
         m_voice_only="Só voz — câmara desligada", m_hands_only="A seguir a mão",
         m_following="A seguir o olhar", m_paused="Em pausa", m_screen="Ecrã", m_precision="Precisão",
         lv_element="elemento", lv_window="janela", lv_screen="ecrã", lv_none="—",
-        m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando", m_lips="🤙 Só quando mexo os lábios",
+        m_talk="Mantenha ⌥ direito para falar", m_cmd="Mantenha ⌘ direito para um comando", m_signs="Sinais com a mão: 🤙 👍 👎", m_lips="🤙 Só quando mexo os lábios",
         m_glow="Mostrar brilho do olhar", m_follow="Brilho segue os olhos", m_head="A cabeça ajuda a mover o ponteiro", m_bold="Seleção de elementos mais ousada", m_hints="Mostrar dicas", m_cursor="Ponteiro segue o olhar",
         m_scroll="Deslocar ao olhar para as margens", m_recenter="Recentrar", m_recal="Recalibrar…", m_quick="Calibração rápida", m_cal="Calibração",
         m_over="Começar do zero", m_erase="Apagar toda a calibração e recomeçar",
@@ -314,10 +320,10 @@ S = {
         listening_slider="Diga um número, mais ou menos", more_options="Mais…",
         no_option="Isso não está na lista", no_option_sub="Diga um nome ou número, ou aponte e junte os dedos",
         next_field="Campo seguinte", last_field="Era o último campo", last_field_sub="Use o botão para enviar o formulário",
-        offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida", offer_tap="Continue a olhar para aqui, ou toque em ⌘ direito, para uma calibração rápida",
+        offer_far="Nova posição?", offer="Está sentado de outra forma?", offer_sub="Continue a olhar para aqui para uma calibração rápida", offer_tap="Continue a olhar para aqui, ou toque em ⌘ direito, para uma calibração rápida", offer_thumb="Continue a olhar para aqui, ou mostre 👍, para uma calibração rápida",
         m_demo="Modo demo (aparece nas gravações)", m_login="Abrir ao iniciar sessão",
-        m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — nada a correr",
-        camera_off="Câmara desligada", camera_off_sub="O Gaze Bridge está parado. Ligue-o de novo na barra de menus",
+        m_turn_off="Desligar câmara", m_turn_on="Ligar câmara", m_off="Câmara desligada — a voz funciona", m_cmd_mouse="Segure o ⌘ direito para escrever num campo ou perguntar sobre uma janela",
+        camera_off="Câmara desligada", camera_off_sub="Segure o ⌘ direito para escrever num campo ou perguntar sobre a janela debaixo do rato",
         cam_denied="Sem acesso à câmara", cam_denied_sub="Permita o Gaze Bridge em Definições do Sistema → Privacidade e segurança → Câmara",
         cam_missing="Nenhuma câmara encontrada", cam_missing_sub="Ligue uma webcam e começa sozinho",
         not_sent="Não enviado — mensagem copiada", not_sent_sub="Abra a app com que fala e cole lá",
@@ -327,10 +333,10 @@ S = {
         already="O Gaze Bridge já está aberto", already_sub="Há outra cópia aberta, talvez na conta de outro utilizador. Feche-a e abra esta.",
         m_camera="Mostrar câmara", m_howto="Como funciona o Gaze Bridge…", m_pause="Pausar",
         m_quit="Sair do Gaze Bridge",
-        cal_title="Calibração", cal_intro="Sente-se como habitualmente e fique assim.",
+        cal_title="Calibração", cal_intro="Mantenha a cabeça quieta e mova só os olhos.",
         cal_intro2="Olhe para cada ponto até desaparecer.   Esc cancela.",
         cal_recenter="Olhe para o ponto", cal_switch="Agora este ecrã",
-        cal_switch_sub="Vire-se para ele como faria normalmente",
+        cal_switch_sub="Vire a cabeça para ele e depois mova só os olhos",
         cal_done="Calibrado", cal_failed="A calibração não resultou",
         cal_failed_sub="Confirme que a cara está visível e bem iluminada",
         camera="Câmara",
@@ -367,9 +373,9 @@ S = {
         g_tap="🤏  Pinça rápida — clicar no que os olhos selecionaram",
         g_palm="✋  Palma aberta 1 s — pausar / retomar",
         g_call="🤙  Sinal de telefone, mantido — falar com a IA",
-        g_thumb="👍  Polegar para cima — campo seguinte, ou Enter",
+        g_thumb="👍  Polegar para cima — campo seguinte, Enter ou sim",
         g_vee="✌️  Dois dedos para cima ou baixo — deslocar (também sai da varinha)",
-        g_down="👎  Polegar para baixo — desfazer",
+        g_down="👎  Polegar para baixo — desfazer, ou não",
         g_flick="✌️  Dois dedos, gesto rápido à esquerda / direita — atrás / avançar",
         g_swipe="✋  Varrer rápido para o lado — secretária seguinte / anterior",
         g_drop="📲  Arrastar para “Enviar para o iPhone” — AirDrop",
@@ -1561,6 +1567,7 @@ class MenuController(NSObject):
     def toggleHints_(self, s): self.app.cmd("hints")
     def toggleHead_(self, s): self.app.cmd("head_help")
     def toggleLips_(self, s): self.app.cmd("lip_check")
+    def toggleSigns_(self, s): self.app.cmd("signs")
     def toggleFollow_(self, s): self.app.cmd("glow_follow")
     def toggleCoach_(self, s): self.app.cmd("coach")
     def toggleBold_(self, s): self.app.cmd("bold")
@@ -1667,6 +1674,7 @@ class MenuBar:
         self.i_glow = add(T("m_glow"), "toggleGlow:", icon="sparkles", indent=1)
         self.i_follow = add(T("m_follow"), "toggleFollow:", icon="circle.dotted.circle", indent=2)
         self.i_head = add(T("m_head"), "toggleHead:", icon="arrow.up.and.down.and.arrow.left.and.right", indent=1)
+        self.i_signs = add(T("m_signs"), "toggleSigns:", icon="hand.thumbsup", indent=1)
         self.i_cal = add(T("m_cal"), icon="circle.grid.3x3", indent=1)
         cal = submenu(self.i_cal)
         for key, action, icon in (("m_recenter", "recenter:", "scope"), ("m_quick", "quickCal:", "circle.grid.2x2"),
@@ -1693,7 +1701,7 @@ class MenuBar:
         self.ai_menu = submenu(self.i_ai)
         self.ai_shown = None
         add(T("m_talk"), enabled=False, icon="option", indent=1)
-        add(T("m_cmd"), enabled=False, icon="command", indent=1)
+        self.i_cmd = add(T("m_cmd"), enabled=False, icon="command", indent=1)
         self.i_lips = add(T("m_lips"), "toggleLips:", icon="mouth", indent=1)
         line()
 
@@ -1754,6 +1762,7 @@ class MenuBar:
         show = lambda on, *items: [it.setHidden_(not on) for it in items]
         show(e and not off, self.detail, self.i_glow, self.i_head, self.i_cal)
         show(e and not off and s["glow"], self.i_follow)
+        show(e and not h and not off, self.i_signs)
         show(h and not off, self.i_coach, self.i_guide)
         show(e, self.i_tap)
         show(e and not off, self.x_eyes, self.i_bold, self.i_cursor, self.i_scroll)
@@ -1761,6 +1770,7 @@ class MenuBar:
         show(h and not off, self.x_hands, self.i_write, self.i_touch)
         show((e or h) and not off, self.i_camera, self.i_pause)
         show(not off, self.i_desk)
+        show((e or h) and not off, self.i_lips)
         show(e or h or off, self.i_stop)
 
     def set_devices(self, menu, action, found, chosen, used):
@@ -1883,16 +1893,16 @@ class Onboarding:
         cfg.setUserContentController_(ucc)
         style = 1 | 2 | 8 | (1 << 15)    # titled, closable, miniaturizable, full-size content view
         w = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(0, 0, 820, 580), style, NSBackingStoreBuffered, False)
+            NSMakeRect(0, 0, 820, 624), style, NSBackingStoreBuffered, False)
         w.setTitlebarAppearsTransparent_(True)
         w.setTitleVisibility_(1)
         w.setMovableByWindowBackground_(True)
         w.setReleasedWhenClosed_(False)
-        bg = NSVisualEffectView.alloc().initWithFrame_(NSMakeRect(0, 0, 820, 580))
+        bg = NSVisualEffectView.alloc().initWithFrame_(NSMakeRect(0, 0, 820, 624))
         bg.setMaterial_(12)      # window background
         bg.setBlendingMode_(0)
         bg.setState_(1)
-        web = WKWebView.alloc().initWithFrame_configuration_(NSMakeRect(0, 0, 820, 580), cfg)
+        web = WKWebView.alloc().initWithFrame_configuration_(NSMakeRect(0, 0, 820, 624), cfg)
         web.setValue_forKey_(False, "drawsBackground")
         web.setAutoresizingMask_(2 | 16)
         bg.addSubview_(web)

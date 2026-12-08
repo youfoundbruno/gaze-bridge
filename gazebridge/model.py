@@ -267,6 +267,10 @@ ONE_SPOT_SUBSETS = {
     "one spot, eyes": [2, 3, 4, 5, 27, 28, 29, 30],
     "one spot, curved": list(range(6)) + _EYE_QUAD,
 }
+# How much of the head's turning to take from geometry instead of learning it. Learned from one
+# spot it comes out wrong: raise your head while you look at the same thing, and your eyes turn
+# down in it. A still head never showed that, so the gaze point would go down.
+TURNS = {1.0: 1.0, 0.7: 1.1, 0.0: 1.6}      # share: how clearly it must win. 0 is learning it after all
 ONE_SPOT = 0.7                         # head stayed within 7 cm on every axis
 CANDIDATE_ALPHAS = (1.0, 10.0, 100.0)
 FLOOR = np.full(BASE_DIM + 8, 1e-6)
@@ -276,10 +280,16 @@ FLOOR[[4, 5]] = 0.035                  # facing direction: 2 degrees
 def head_shift(x, spot):
     """Move your head 5 cm to the right, keep your eyes and face at the same angle, and you
     look 5 cm further right on the screen. The camera sees you mirrored (your right is its
-    left) and its up is up, so both signs flip."""
+    left) and its up is up, so both signs flip. Turn or tip it by a degree with your eyes still
+    in it, and you look about a centimetre further (spot[3] of that, from the angles spot[2])."""
     if spot is None:
         return 0.0
-    return (spot[0] - np.asarray(x)[..., [32, 33]]) * 10 * spot[1]
+    x = np.asarray(x)
+    move = (spot[0] - x[..., [32, 33]]) * 10
+    if spot[3]:
+        turn = np.clip((x[..., [4, 5]] - spot[2]) * (-1, 1), -0.45, 0.45)      # to your right, down
+        move = move + spot[3] * np.clip(np.abs(x[..., [34]]) * 10, 30, 100) * np.tan(turn)
+    return move * spot[1]
 
 
 def head_offset(x, ref) -> float:
@@ -399,7 +409,7 @@ class ScreenModel:
         self.idx, self.alpha, self.display_id = idx, alpha, display_id
         self.model = GazeModel(alpha)
         self.error = None
-        self.spot = None         # (head position, pt per cm) when calibrated from one spot
+        self.spot = None         # (head position, pt per cm, head angles, how much they count) when calibrated from one spot
         self.ref = None          # head position and angle of the full calibration
         self.spots = []          # positions learned later, see MultiScreenModel.learn_spots
 
@@ -463,19 +473,23 @@ class MultiScreenModel:
                 best = None
                 t = X[m & (G >= 0)][:, [32, 33, 34]]
                 still = len(t) > 0 and np.ptp(np.percentile(t, [5, 95], axis=0), axis=0).max() < ONE_SPOT
-                spot = (np.median(t[:, :2], axis=0), self.pt_per_cm.get(d, 40.0)) if still else None
-                Yg = Y[m & (G >= 0)] - head_shift(X[m & (G >= 0)], spot)
-                for name, idx in (ONE_SPOT_SUBSETS if still else CANDIDATE_SUBSETS).items():
-                    for a in CANDIDATE_ALPHAS:
-                        # only explicit dots (G >= 0) are used to score
-                        e = leave_one_point_out_error(X[m & (G >= 0)][:, idx], Yg,
-                                                      G[m & (G >= 0)], a, FLOOR[idx])
-                        if np.isfinite(e) and (best is None or e < best[0]):
-                            best = (e, name, idx, a)
+                Xg = X[m & (G >= 0)]
+                for turns in TURNS if still else (None,):
+                    spot = (np.median(t[:, :2], axis=0), self.pt_per_cm.get(d, 40.0), np.median(Xg[:, [4, 5]], axis=0), turns) if still else None
+                    Yg = Y[m & (G >= 0)] - head_shift(Xg, spot)
+                    for name, idx in (ONE_SPOT_SUBSETS if still else CANDIDATE_SUBSETS).items():
+                        if turns:
+                            idx = [i for i in idx if i not in (4, 5)]
+                        for a in CANDIDATE_ALPHAS:
+                            # only explicit dots (G >= 0) are used to score
+                            e = leave_one_point_out_error(Xg[:, idx], Yg, G[m & (G >= 0)], a, FLOOR[idx])
+                            score = e * TURNS.get(turns, 1.0)
+                            if np.isfinite(e) and (best is None or score < best[5]):
+                                best = (e, name, idx, a, spot, score)
                 if best is None:
-                    best = (float("nan"), "core", CANDIDATE_SUBSETS["core"], 10.0)
+                    best = (float("nan"), "core", CANDIDATE_SUBSETS["core"], 10.0, spot)
                 sm = ScreenModel(best[2], best[3], d)
-                sm.error, sm.subset, sm.spot = best[0], best[1], spot
+                sm.error, sm.subset, sm.spot = best[0], best[1], best[4]
             else:
                 sm = ScreenModel(old[d].idx, old[d].alpha, d)
                 sm.error, sm.subset, sm.spot = old[d].error, getattr(old[d], "subset", "?"), old[d].spot

@@ -37,6 +37,10 @@ def _role(el):
     return _text(_attr(el, "AXRole"))
 
 
+TERMINAL_APPS = {"com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+                 "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper"}
+
+
 def _front() -> int | None:
     """The app in front. This process has no event loop, so let the news in first."""
     NSRunLoop.currentRunLoop().runMode_beforeDate_("kCFRunLoopDefaultMode", NSDate.dateWithTimeIntervalSinceNow_(0.01))
@@ -73,6 +77,36 @@ def at(x, y) -> dict:
         if again != el:
             el, got = again, _describe(again)
     return got or (_describe(_deeper(el, x, y)) if el is not None and _role(el) in ("AXGroup", "AXWebArea") else {})
+
+
+def focused(own_pid=None, pid=None) -> dict:
+    """The text field that has the keyboard, like at(); {kind: "secret"} for a password, {} when
+    you're not in one (or it can only be read)."""
+    if not macos.ax_trusted():
+        return dict(error="Accessibility isn't allowed")
+    pid = pid or _front()
+    if not pid or pid == own_pid:
+        return {}
+    app = macos.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = str(app.bundleIdentifier()) if app and app.bundleIdentifier() else None
+    el = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
+    if bundle in TERMINAL_APPS:            # some draw their own text and say nothing about it
+        win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+        f = (_frame(el) if el is not None else None) or (_frame(win) if win is not None else None)
+        return dict(kind="text", frame=f, name="", bundle_id=bundle, pid=pid, type=None, one_line=True) if f else {}
+    if el is None:
+        return {}
+    if _text(_attr(el, "AXSubrole")) == "AXSecureTextField":
+        return dict(kind="secret")
+    if _role(el) not in TEXT_INPUT_ROLES:  # a page you write in (a mail, a document) is named by its outer part
+        el = _attr(el, "AXHighestEditableAncestor")
+        f = _frame(el) if el is not None else None
+        return dict(kind="text", frame=f, name=_name(el), bundle_id=bundle, pid=pid, type=None, one_line=False) if f else {}
+    if not (_settable(el, "AXValue") or _settable(el, "AXSelectedText")):
+        return {}
+    got = _describe(el)
+    return dict(got, kind="text", type=got.get("type"), one_line=got.get("one_line", True), bundle_id=bundle) \
+        if got.get("kind") in ("text", "number") else {}
 
 
 def _deeper(el, x, y, max_nodes=400):

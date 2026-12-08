@@ -51,6 +51,8 @@ def main():
                 info = controls.undo() if q["ours"] else controls.app_undo()
             elif cmd == "find_file":
                 info = {"result": controls.find_file(q["of"], q["text"])}
+            elif cmd == "focused":
+                info = controls.focused(own_pid)
             elif cmd == "next_field":
                 info = controls.next_field()
             else:

@@ -171,6 +171,7 @@ class Hotkeys:
         self.active = None      # mode while recording
         self.timer = None
         self.tap = None         # set once it listens
+        self.click_cancels = lambda mode: False
 
     def start(self) -> bool:
         import Quartz
@@ -203,6 +204,9 @@ class Hotkeys:
         if etype == Quartz.kCGEventLeftMouseDown:
             if self.down and not self.active:
                 self._cancel_pending()          # ⌘-click, not a tap
+            elif self.active and self.click_cancels(self.active):
+                mode, self.active = self.active, None
+                threading.Thread(target=self.on_cancel, args=(mode,), daemon=True).start()
             return event
         code = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
         if etype == Quartz.kCGEventKeyDown:

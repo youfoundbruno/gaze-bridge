@@ -22,7 +22,8 @@ To record the real thing, turn on **Demo Mode (Show in Recordings)** in the menu
   is right now and acts at the **screen**, **window** or **element** level accordingly.
 - **Two modes, together or alone** — **Eye Control** and **Hand Control**, each with one
   switch in the menu. Turn one off and its options disappear. With both off the camera is
-  off too, and your voice acts on what's under the mouse pointer.
+  off too, and your voice goes by the keyboard and the mouse: hold right ⌘ to write in the
+  field you're in, or to ask your AI about the window under the pointer.
 - **Talk to the AI you choose** — Claude, ChatGPT, Codex, Cursor, Antigravity, Grok, T3 Code
   and others, or a tool running in Terminal or iTerm such as Claude Code or Codex. Hold right ⌥, speak (any language, transcribed on-device
   with Whisper on MLX), let go: it gets your words plus what you were looking at
@@ -64,7 +65,10 @@ webcam ─► MediaPipe face + iris + hands ─► calibrated gaze model ─► 
 
 Grab `Gaze-Bridge-<version>-arm64.dmg` from [Releases](../../releases), open it and
 double-click the eye. It copies itself to Applications, opens and ejects the download.
-The welcome guide walks you through permissions and calibration.
+The welcome guide walks you through permissions and calibration. Camera and Screen Recording
+are optional, and it shows what each permission adds:
+
+<img src="docs/permissions.png" width="560" alt="The permissions page: what is allowed, and what you can do with it">
 
 ### Or run from source
 
@@ -117,6 +121,14 @@ Apple's notary service, staples the ticket and packs it in a disk image. Its ins
 window is drawn by `app/make_dmg.py`; the double-click install is `app/installer.m`.
 
 ## Using it
+
+| Eye and Hand Control on | Only Eye Control on | Camera off |
+|---|---|---|
+| <img src="docs/menu.png" width="280" alt="The whole menu"> | <img src="docs/menu-eyes.png" width="280" alt="The menu with Hand Control off"> | <img src="docs/menu-off.png" width="330" alt="The menu with the camera off"> |
+
+**Talk to …** lists the AI apps and tools found on your Mac:
+
+<img src="docs/menu-ai.png" width="200" alt="Claude, ChatGPT, Claude Code, Codex CLI, Gemini CLI">
 
 - **First launch** opens the welcome guide, and so does installing again after deleting the app
   (your calibration and settings are kept). Calibration follows 13 dots on each display
@@ -208,11 +220,13 @@ recorded before your head turned are dropped automatically. The camera preview i
 hidden while you calibrate.
 
 ### Head movement, drift and recalibration
-- **You calibrate from one spot per screen:** the way you usually sit. Which way your head
+- **You calibrate from one spot per screen, moving only your eyes.** Sit the way you usually do,
+  turn your head to the screen, then keep it still. Which way your head
   faces picks the screen; your eyes and that angle find the point on it.
 - **Small shifts are corrected by geometry.** Move 5 cm to the right at the same angles and
   you look 5 cm further right, so the gaze point is moved by that much, using the display's
-  physical size. Further away, precision drops from elements to windows.
+  physical size. Turning or tipping your head is worked out the same way: raise it while you keep
+  looking at one thing, and the gaze point stays there. Further away, precision drops from elements to windows.
 - **The model reads head pose** (yaw, pitch, roll, distance) together with eye
   position, so moving your head a little is fine.
 - **It learns from your clicks.** When you click near where it thinks you're looking,
@@ -220,7 +234,7 @@ hidden while you calibrate.
   `--no-click-calibration`.
 - **Sitting differently, or standing?** If you stay well away from your usual spot (about 10 cm
   or more) for some 15 seconds, or about 10 seconds when it's somewhere else altogether (you stood up, another
-  chair), a pill at the top offers a quick calibration: keep looking at it, or tap right ⌘, and 5 dots
+  chair), a pill at the top offers a quick calibration: keep looking at it, show 👍 or tap right ⌘ (👎 sends it away), and 5 dots
   (about 10 seconds) teach it this position too. The same goes when your head stays in place but you hold it
   differently for about half a minute: leaning back, working in bed, or after tilting the screen.
   Nodding or looking at your phone doesn't count. It's remembered next to the first one, up
@@ -254,7 +268,12 @@ Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows 
 - **Language:** the interface follows your macOS language (English or Portuguese). Set `GAZE_BRIDGE_LANG=pt` or `en` to override it.
 - **Hidden from screenshots:** the pills and glow are hidden from screenshots and screen sharing, so they never end up in what's sent to your AI.
 - **Demo Mode (Show in Recordings):** for recording a demo, this menu switch makes the glow, wand, hints, hand guide and camera panels appear in screen recordings and screenshots. Turn it off again for normal use.
-- **Turn Off Camera:** the item just under the status line releases the camera (its light goes off) and idles everything: no tracking, glow, gestures or hotkeys, while Gaze Bridge stays in the menu bar. It stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -sK ~/.gaze-bridge/key 'localhost:47800/menu?cmd=stop'` toggles it.
+- **Turn Off Camera:** the item just under the status line releases the camera (its light goes off): no tracking, glow or gestures. The voice keys keep working, by keyboard and mouse (the same when Eye and Hand Control are both off):
+  - **hold right ⌘ in a text field** and what you say is written there. Return is never pressed, no screenshot is taken, and password fields are left alone;
+  - **hold right ⌘ anywhere else** and your AI gets what you say with a picture of the window under the mouse pointer. Only "click", "double click", "scroll up", "scroll down" and "focus", said just like that, are done on the spot;
+  - **hold right ⌥** to ask about what's under the pointer, also while you're in a text field.
+
+  The camera stays off after a restart, until **Turn On Camera** brings it all back, including the camera panel if it was open. (**Pause Tracking** is lighter: the camera stays on so an open palm can resume.) From scripts: `curl -sK ~/.gaze-bridge/key 'localhost:47800/menu?cmd=stop'` toggles it.
 - **Open at Login** (app only): starts Gaze Bridge when you log in. Off until you turn it on, at the end of the guide or in the menu.
 
 ## Hand Control and phone
@@ -262,6 +281,7 @@ Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows 
 All of these use the same webcam and stay on your Mac.
 
 - **Write in the air** (needs Hand Control): hold **right ⇧**. A glass writing pad appears. Pinch your thumb and index finger to put the pen down, write, and open your fingers to lift it. When you let go of ⇧, Apple's on-device handwriting recognition reads it and types the text where your cursor is. Big letters, one or two words at a time, work best. `--write-key none` turns it off.
+- **Hand Signs with only Eye Control on** (menu → Hand Signs, on by default): 🤙 talks to your AI about what you're looking at, and 👍 or 👎 answers a question on screen: a quick calibration, or what your AI wants to click or type. Nothing else your hand does counts, and a thumb doesn't press Return.
 - **Hand Control** (menu → Hand Control, or `--gestures`):
   - **point** with your index finger to turn on the **wand**: the real pointer follows your hand across every screen;
   - with the wand on, a quick **pinch** (under 1 s) clicks, and two or three quick pinches are a **double or triple click** on the same spot. **Pinch and hold** 1 s, then move and release, to drag. You can drag files and windows between screens, or onto iPhone Mirroring;
@@ -284,8 +304,8 @@ All of these use the same webcam and stay on your Mac.
   - **two fingers ✌️ flicked sideways** go back (left) or forward (right), in browsers, Finder and other apps with a Back menu item;
   - an **open palm** held for a second pauses or resumes;
   - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, like holding right ⌥. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it. In a noisy place, menu → **🤙 Only When My Lips Move** (off by default) uses only sound from around the moments your lips move, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used;
-  - a **thumbs up** 👍 goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
-  - a **thumbs down** 👎 held for a moment undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
+  - a **thumbs up** 👍 says yes to a question on screen. Otherwise it goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
+  - a **thumbs down** 👎 held for a moment says no to a question on screen. Otherwise it undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
   - an **open hand swiped** quickly sideways switches desktop (Space).
 - **iPhone Mirroring** (needs Hand Control for touch; not available in the EU):
   - while it's in front, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe;
@@ -350,6 +370,11 @@ The message includes the app, window, element, URL and nearby text.
   **Input Monitoring** (for the hotkeys).
 - **Speech to text** (menu bar → **Speech to Text**):
 
+  | Engines | Languages I Speak |
+  |---|---|
+  | <img src="docs/menu-speech.png" width="300" alt="Offline: macOS, Whisper Small, Turbo and Large. Internet: OpenAI, Mistral, Groq, ElevenLabs, Deepgram"> | <img src="docs/menu-languages.png" width="200" alt="Choose one or two languages"> |
+
+
   | | | |
   |---|---|---|
   | **Offline** | macOS (default) | macOS 26 or later. Pick one or two languages: both listen, and the one that is surer wins, so each request can be in either. macOS downloads a language once. |
@@ -411,7 +436,7 @@ From a terminal, the same commands are `./gazectl status|target|pin|recenter|cal
 ## Privacy
 
 Video stays on your Mac, and so does audio unless you choose an online service under Speech to Text. What you say goes to the AI you chose in two cases: when
-you talk to it (your words, what you were looking at and screenshots), and when you give a
+you talk to it (your words, what you were looking at or had the mouse over, and screenshots), and when you give a
 command in your own words (your words plus the window's title and the names of its buttons and
 fields; screenshots too if it turns out to be a question, or if your AI has no command-line tool). For commands the AI runs locked down (read-only, no web access), can only pick
 from a short list of actions, and can't click or write until you confirm. AI tools you connect
