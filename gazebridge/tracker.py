@@ -176,6 +176,7 @@ class State:
         self.ai = None                 # the one you talk to
         self.paused = False
         self.offered = None            # since when a quick calibration is offered
+        self.cal_page = None           # since when the welcome guide shows "Calibrate Now"
         self.stopped = False           # "Turn Off Camera": camera released, nothing runs
         self.cam_problem = None        # None | "cam_denied" | "cam_missing"
         self.phone = PhoneGlance()     # look down at the phone -> copy to (Universal) clipboard
@@ -196,6 +197,10 @@ class State:
     def pointer_mode(self) -> bool:
         """The mouse pointer (or the wand), not your eyes, says what you mean."""
         return not self.eyes_on or self.stopped or self.wand_on()
+
+    def asked(self) -> float | None:
+        """Since when something is asked on screen that a thumb can answer."""
+        return (VOICE.waiting() if VOICE is not None else None) or self.offered or self.cal_page
 
     def camera_off(self) -> bool:
         """Turned off, or nothing needs it: the voice keys go by the keyboard and the mouse."""
@@ -524,6 +529,7 @@ def camera_loop(st: State, cap):
         holding = HANDS is not None and (HANDS.wand.on or HANDS.air.down or HANDS.asking)
         if HANDS is not None:
             HANDS.signs = st.signs and st.eyes_on and not HANDS.gestures
+            HANDS.asked = st.asked()
         if holding and not (HANDS.gestures or HANDS.signs):
             let_go(st)                        # Hand Control was just turned off
         if abs(time.time() - away_t) > 2:
@@ -587,7 +593,8 @@ def camera_loop(st: State, cap):
         if st.paused:
             st.face = False
             tell_hint(st, off=True)
-            if HANDS is not None and HANDS.gestures:     # an open palm resumes
+            if HANDS is not None and (HANDS.gestures or HANDS.signs) and (HANDS.status["seen"] or now - hands_t > 0.15):
+                hands_t = now                            # an open palm resumes
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 for ev in HANDS.process(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb),
                                         ts, now, frame.shape[1], frame.shape[0]):
@@ -1022,7 +1029,17 @@ def go(st: State, way):
     hud(st, way if r.get("done") else "no_" + way)
 
 
-SEEN_S = 1.2        # a thumb that went up before the question was there doesn't answer it
+def switch_desktop(st: State, way):
+    """The hand moves the desktops like fingers on the trackpad: to the left brings the one on the right."""
+    from Foundation import NSUserDefaults
+    natural = NSUserDefaults.standardUserDefaults().objectForKey_("com.apple.swipescrolldirection")
+    right = (way < 0) == (natural is None or bool(natural))
+    before = macos.desktops()
+    macos.switch_desktop(right)
+    time.sleep(0.9)
+    log("desktop swipe:", "right" if right else "left", before, macos.desktops())
+    if before and before == macos.desktops():
+        hud(st, "no_desktop")
 
 
 def answer(st: State, yes: bool) -> bool:
@@ -1030,14 +1047,18 @@ def answer(st: State, yes: bool) -> bool:
     AI wants to click or type. True if that's what it was for."""
     if st.paused or st.stopped:
         return False
-    if VOICE is not None and VOICE.waiting(SEEN_S):
+    if VOICE is not None and VOICE.waiting():
         if yes:
             return VOICE.confirm()
         VOICE.forget()
         hud(st, "cancelled")
         return True
-    if st.offered and time.time() - st.offered > SEEN_S:
+    if st.offered:
+        log("calibration offer:", "thumbs up" if yes else "thumbs down")
         st.ui_queue.put(("offer_yes" if yes else "offer_no", None))
+        return True
+    if st.cal_page and yes:                  # else its Return would skip that page
+        st.ui_queue.put(("onboard", {"action": "thumb"}))
         return True
     return False
 
@@ -1173,15 +1194,8 @@ def do_gesture(st: State, ev):
         st.undo = (0.0, None)
         threading.Thread(target=press_return, args=(st,), daemon=True).start()
         return
-    if kind == "space":       # Control-Right / Control-Left: next / previous desktop
-        import Quartz as Q
-        code = 124 if val > 0 else 123
-        src = Q.CGEventSourceCreate(Q.kCGEventSourceStateHIDSystemState)
-        for down in (True, False):
-            e = Q.CGEventCreateKeyboardEvent(src, code, down)
-            # macOS's shortcut includes the Fn flag every arrow key has; without it nothing happens
-            Q.CGEventSetFlags(e, Q.kCGEventFlagMaskControl | Q.kCGEventFlagMaskSecondaryFn | Q.kCGEventFlagMaskNumericPad)
-            Q.CGEventPost(Q.kCGHIDEventTap, e)
+    if kind == "space":
+        threading.Thread(target=switch_desktop, args=(st, val), daemon=True).start()
         return
     sel = st.selected
     if kind == "click":
@@ -1480,6 +1494,7 @@ class UI:
         "back": ("chevron.left", "#0a84ff", "went_back", None, None, 1.4),
         "forward": ("chevron.right", "#0a84ff", "went_forward", None, None, 1.4),
         "no_back": ("chevron.left", "#ff9f0a", "no_back", None, None, 2.0),
+        "no_desktop": ("rectangle.on.rectangle.slash", "#ff9f0a", "no_desktop", "no_desktop_sub", None, 3.5),
         "no_forward": ("chevron.right", "#ff9f0a", "no_forward", None, None, 2.0),
         "undone": ("arrow.uturn.backward", "#30d158", "undone", None, None, 1.6),
         "no_undo": ("arrow.uturn.backward", "#ff9f0a", "no_undo", "no_undo_sub", None, 3.0),
@@ -2067,9 +2082,19 @@ class UI:
             self._do_cmd("login")
         elif a == "ais":
             self.onboarding.update_ais()
+        elif a == "get_ai" and msg.get("id") in ai.GET:
+            import webbrowser
+            webbrowser.open(ai.GET[msg["id"]])
         elif a == "ai":
             self._do_cmd("ai:" + str(msg.get("id")))
+        elif a == "page":
+            st.cal_page = time.time() if msg.get("cal") and self.onboarding.win.isVisible() else None
+        elif a == "thumb":
+            if st.cal_page and self.onboarding.win.isVisible():
+                return self._onboarding_message({"action": "calibrate"})
+            st.cal_page = None
         elif a in ("close", "calibrate"):
+            st.cal_page = None
             (HOME / "onboarded").touch()
             self._guide(page=0)
             self.onboarding.close()
@@ -2172,7 +2197,13 @@ class UI:
         self.pill.show(d, icon, tint, title, subtitle, acc, secs, near=self._near())
         self.outline.paint(tint)
 
+    def _hand_up(self):
+        """A hand was in view just now: you may be answering with your thumb."""
+        return self._hands() and time.time() - HANDS.status.get("t", 0) < 1.5
+
     def show_guide(self, key):
+        if self._offer and key and self._hand_up():
+            return
         if key == self.guide_key:
             return
         self.guide_key = key
@@ -2409,10 +2440,11 @@ class UI:
         Looking at the offer is enough to start, or a tap on the command key. Looked at and
         let go, it won't be back from that place for long; not even seen, it asks again."""
         st, now = self.st, time.time()
-        busy = hide or self.listening or not st.face or not st.model.ready or st.headptr is not None \
-            or (self.onboarding is not None and self.onboarding.win.isVisible()) \
-            or st.conf.moving or st.cond.kind
         o = self._offer
+        hand = bool(o) and now - o["born"] < 25 and self._hand_up()      # raising it moves you, and can hide your face
+        busy = hide or self.listening or not st.model.ready or st.headptr is not None \
+            or (self.onboarding is not None and self.onboarding.win.isVisible()) \
+            or not hand and (not st.face or st.conf.moving or st.cond.kind)
         if o is None:
             away, still = st.conf.away_since, st.conf.still_since
             if not away and not st.conf.tilted:
@@ -2438,7 +2470,7 @@ class UI:
             far = st.conf.far_off
             # already "looking" there: that says nothing, so look away first (or tap the key)
             st.offered = now
-            self._offer = dict(d=d, until=now + self.OFFER_S, t=now, look=0.0, far=far, stuck=top, seen=False)
+            self._offer = dict(d=d, until=now + self.OFFER_S, born=now, t=now, look=0.0, far=far, stuck=top, seen=False)
             self.guide.show(d, "figure.stand" if far else "figure.seated.side.right", "#0a84ff",
                             self.N.T("offer_far" if far else "offer"), self.N.T("offer_thumb" if self._hands() else "offer_tap" if self._can_tap() else "offer_sub"), "meter")
             return
@@ -2449,7 +2481,7 @@ class UI:
         o["seen"] = o["seen"] or o["look"] > 0.4
         o["t"] = now
         self.guide.set_level(o["look"] / self.LOOK_S / 18)
-        if busy or (now > o["until"] and not looking):
+        if busy or (now > o["until"] and not looking and not hand):
             self._missed += 1
             if not o["seen"] and self._missed < self.MISSED and self._offered:
                 self._offered[-1] = (now - self.OFFER_EVERY + self.OFFER_GAP, *self._offered[-1][1:])
@@ -2828,7 +2860,8 @@ def main():
     ap.add_argument("--no-paste-images", dest="paste_images", action="store_false",
                     help="don't paste the screenshots as images (paths are still in the text)")
     ap.add_argument("--no-hands", dest="hands", action="store_false", help="no hand tracking (air writing, gestures)")
-    ap.add_argument("--gestures", action="store_true", help="start with hand gestures on (also in the menu)")
+    ap.add_argument("--gestures", action=argparse.BooleanOptionalAction, default=True,
+                    help="Hand Control the first time it starts; after that, as you left it in the menu")
     ap.add_argument("--phone-glance", action="store_true",
                     help="experimental, hidden otherwise: look down at your phone to copy what you were reading")
     ap.add_argument("--no-air-touch", dest="air_touch", action="store_false",

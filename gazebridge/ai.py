@@ -67,6 +67,10 @@ CLIS = [
     ("copilot-cli", "Copilot CLI", ("copilot",), None),
 ]
 
+# where to get one, for a Mac without any
+GET = {"claude": "https://claude.com/download", "chatgpt": "https://chatgpt.com/download",
+       "gemini": "https://gemini.google/desktop/", "cursor": "https://cursor.com/download"}
+
 
 def search_path() -> str:
     """PATH for command line tools: an app opened from Finder gets almost none of it."""

@@ -281,8 +281,8 @@ Gaze Bridge runs as a menu bar app (the eye icon, no Dock icon). The menu shows 
 All of these use the same webcam and stay on your Mac.
 
 - **Write in the air** (needs Hand Control): hold **right ⇧**. A glass writing pad appears. Pinch your thumb and index finger to put the pen down, write, and open your fingers to lift it. When you let go of ⇧, Apple's on-device handwriting recognition reads it and types the text where your cursor is. Big letters, one or two words at a time, work best. `--write-key none` turns it off.
-- **Hand Signs with only Eye Control on** (menu → Hand Signs, on by default): 🤙 talks to your AI about what you're looking at, and 👍 or 👎 answers a question on screen: a quick calibration, or what your AI wants to click or type. Nothing else your hand does counts, and a thumb doesn't press Return.
-- **Hand Control** (menu → Hand Control, or `--gestures`):
+- **Hand Signs with only Eye Control on** (menu → Hand Signs, on by default): 🤙 talks to your AI about what you're looking at, and 👍 or 👎 answers a question on screen: a quick calibration, or what your AI wants to click or type. ✋ held still for a second pauses tracking, and resumes it. Nothing else your hand does counts, and a thumb doesn't press Return.
+- **Hand Control** (menu → Hand Control; on from the first start, `--no-gestures` starts without it):
   - **point** with your index finger to turn on the **wand**: the real pointer follows your hand across every screen;
   - with the wand on, a quick **pinch** (under 1 s) clicks, and two or three quick pinches are a **double or triple click** on the same spot. **Pinch and hold** 1 s, then move and release, to drag. You can drag files and windows between screens, or onto iPhone Mirroring;
   - **pinch and hold still on a control** to talk to it. It gets a coloured outline, and the listening pill shows right beside it. Let go when you're done. Works in apps and web pages:
@@ -302,11 +302,11 @@ All of these use the same webcam and stay on your Mac.
   - a quick **pinch** without the wand clicks the element your eyes selected;
   - **two fingers ✌️** moved up or down scroll, even while the wand is on (it switches the wand off);
   - **two fingers ✌️ flicked sideways** go back (left) or forward (right), in browsers, Finder and other apps with a Back menu item;
-  - an **open palm** held for a second pauses or resumes;
+  - an **open hand** ✋ held still for a second, fingers up, pauses eye and hand tracking. The same again resumes;
   - the **call sign** 🤙 (thumb and little finger out) talks to your AI about what you're looking at, or pointing at with the wand, like holding right ⌥. Keep it up while you talk, beside your face and not in front of your mouth. Lower your hand to send; 👎 cancels. Nobody else's voice can start it. In a noisy place, menu → **🤙 Only When My Lips Move** (off by default) uses only sound from around the moments your lips move, so people talking before, after or between your words are left out (not while you talk). If the camera can't see your mouth well, all the sound is used;
   - a **thumbs up** 👍 says yes to a question on screen. Otherwise it goes to the next field while you fill in a form, and submits on the last one. Everywhere else it presses Return, which sends in most chats and search boxes. Right after dictating, it waits until your words are in;
   - a **thumbs down** 👎 held for a moment says no to a question on screen. Otherwise it undoes. Right after Gaze Bridge changed a date, switch, slider, list or other control, or went back, it puts that back. Otherwise it's the app's own undo (⌘Z). It also closes an open list;
-  - an **open hand swiped** quickly sideways switches desktop (Space).
+  - an **open hand** held up, then **swiped left or right**, changes desktop (Space), in the same direction as on your trackpad: to the left brings the desktop on the right. With no desktop on that side, it says so.
 - **iPhone Mirroring** (needs Hand Control for touch; not available in the EU):
   - while it's in front, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe;
   - voice commands (right ⌘): "home", "app switcher", "open Messages on iPhone", "type …";

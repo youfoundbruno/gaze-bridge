@@ -92,6 +92,27 @@
   .ph code { font: 600 12.5px -apple-system; color: var(--accent); white-space: nowrap; }
   .ph span { color: var(--sub); font-size: 12px; }
 
+  /* the two modes: hairline rows */
+  .ways { display: grid; grid-template-columns: 1fr 1fr; gap: 44px; width: 100%; max-width: 700px; text-align: left; }
+  .wh { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; }
+  .wh img { width: 44px; height: 44px; } .wh b { display: block; font-size: 16px; } .wh span { color: var(--sub); font-size: 12.5px; }
+  .wr { display: flex; align-items: center; gap: 10px; border-top: .5px solid var(--line); padding: 8px 0; font-size: 13px; }
+  .wr i { font-style: normal; font-size: 19px; width: 28px; text-align: center; } .wr b { white-space: nowrap; }
+  .wr span { color: var(--sub); font-size: 12px; margin-left: auto; text-align: right; }
+
+  /* pinch and talk: what you say, and what the control then shows */
+  .talk { width: 100%; max-width: 700px; text-align: left; } .talk h3 { font: 600 12px -apple-system; color: var(--sub); margin: 16px 0 6px; }
+  .ways.two { gap: 0 44px; } .talk > .wr > b { width: 150px; }
+  .talk em { flex: 1; font-style: normal; color: var(--sub); display: flex; align-items: center; gap: 8px; } .talk em img { width: 20px; height: 20px; }
+  .talk u { text-decoration: none; width: 190px; height: 26px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+  .talk s { text-decoration: none; display: none; }
+  .c-field, .c-list, .c-date { border-radius: 8px; padding: 0 10px; box-shadow: 0 0 0 2px var(--accent), 0 0 12px 1px rgba(10,132,255,.35); }
+  .c-list:after { content: "⌄"; margin: -6px 0 0 auto; color: var(--sub); } .c-date:after { content: "▦"; margin-left: auto; color: var(--sub); }
+  .c-slider s { display: block; flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) 70%, var(--faint) 70%); position: relative; }
+  .c-slider s:after { content: ""; position: absolute; left: 70%; top: -6px; margin-left: -8px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.2), 0 2px 5px rgba(0,0,0,.3); }
+  .c-switch s { display: block; width: 38px; height: 22px; border-radius: 11px; background: var(--green); position: relative; }
+  .c-switch s:after { content: ""; position: absolute; right: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+
   /* permissions */
   .perms { width: 100%; max-width: 580px; text-align: left; }
   .perms h3 { font: 600 12px -apple-system; color: var(--sub); margin: 14px 0 2px; }
@@ -161,7 +182,7 @@ const B = window.BOOT || {lang: "en", icons: {}, page: 0, perms: {}, launcher: "
 const L = {
  en: {
   back: "Back", next: "Continue", start: "Get Started", done: "Done", later: "Later",
-  w_t: "Look. Talk. Done.", w_s: "Gaze Bridge lets you point at anything on your Mac with your eyes or your hand, then talk about it — to the AI you choose.",
+  w_t: "Look. Talk. Done.", w_s: "Gaze Bridge lets you point at anything on your Mac with your hand or your eyes, then talk about it — to the AI you choose.",
   w1t: "Your eyes point", w1s: "A soft glow follows where you look and settles on what you're reading.",
   w2t: "Your voice explains", w2s: "Hold right ⌥, say what you want. Your AI gets your words, a screenshot and what you were looking at.",
   w3t: "Your hands rest", w3s: "Hold right ⌘ and say what to do: “click this”, “scroll down”, “archive that email”.",
@@ -190,20 +211,26 @@ const L = {
   open: "Open Settings", granted: "Allowed", allow: "Allow", again: "Ask Again", turn_on: "Turn on Gaze Bridge in System Settings. Already on? Click Ask Again.",
   reopen_s: "One last thing: reopen Gaze Bridge so your keys work.", reopen: "Reopen", login: "Open Gaze Bridge when I log in",
   a_t: "Who do you want to talk to?", a_s: "Found on this Mac. Pick one — you can switch any time from the menu bar.",
-  a_none: "No AI app found yet. Install one, such as Claude, ChatGPT or Cursor, and it shows up here.", a_look: "Look Again",
   a_term: "in Terminal", a_n: "It gets what you say, a screenshot, and the names of buttons and fields in the window you mean.",
   k_t: "Teach it your eyes", k_s: "Keep your head still and follow 13 dots on each screen with only your eyes. It works best from that spot, and tells you if you drift far from it.",
   k_1: "About half a minute per screen", k_2: "Sit as you normally do, face well lit", k_3: "Recalibrate any time from the menu bar",
   calibrate: "Calibrate Now",
-  x_t: "Hand Control", x_s: "Turn it on from the menu bar. It works with Eye Control or on its own.",
-  x1t: "Write in the air", x1s: "Hold right ⇧, pinch thumb and index finger and write. Let go and it's typed where your cursor is.",
-  x2t: "Point like a wand", x2s: "Point to move the pointer, pinch to click. Pinch and hold a text field to speak into it, then thumbs up to send.",
-  x3t: "Touch your iPhone", x3s: "With iPhone Mirroring open, your hand becomes a finger on the phone: pinch to tap, pinch and move to swipe.",
+  x_t: "Two ways to control your Mac", x_s: "Use one or both. Each has a switch in the menu bar.",
+  x_h: "Hand Control", x_hs: "The most precise", x_e: "Eye Control", x_es: "Hands free",
+  x_hl: [["☝️", "Point", "the pointer follows"], ["🤏", "Pinch", "click · hold to drag or talk"], ["✌️", "Two fingers", "↕ scroll · ↔ back, forward"], ["🤙", "Call sign", "talk to your favourite AI"], ["👍", "Thumbs up", "yes, next, Return"], ["✋", "Swipe left or right", "change desktop"], ["✋", "Hold still", "pause"]],
+  x_el: [["👀", "Look", "it lights up"], ["⌥", "Hold right ⌥", "talk to your favourite AI"], ["⌘", "Hold right ⌘", "“click”, “scroll down”"], ["🙂", "Turn your head a little", "to fine-tune"], ["🤙", "Call sign", "talk to your favourite AI"], ["👍", "Thumbs up", "yes"], ["✋", "Hold still", "pause"]],
+  k_thumb: "or show 👍",
+  h_t: "Pinch it, hold, and talk", h_s: "Point at any control, pinch and hold still. Say what you want, then let go.", h_more: "With your hand, also",
+  h_l: [["field", "Text field", "“See you at eight”", "See you at eight"], ["list", "List or menu", "“Portugal”", "2 · Portugal"], ["date", "Date or time", "“Next Friday”", "Fri 18 Dec"],
+    ["slider", "Slider or number", "“Seventy percent”", "70%"], ["switch", "Switch", "“On”", ""]],
+  h_m: [["🤏", "Pinch a list", "big numbered options"], ["👍", "Thumbs up in a form", "next field"], ["👎", "Thumbs down", "undo, no"], ["🤏", "Pinch twice", "double click"]],
+  a_get: "Get", a_free: "has a free plan", a_code: "for code", a_t0: "Choose an AI to talk to", a_s0: "None on this Mac yet. Get one, and it shows up here by itself.",
+  a_skip: "Or continue without one: pointing, clicking and writing by voice still work.",
   f_t: "You're all set", f_s: "Gaze Bridge lives in the menu bar. Click the eye for status, settings and this guide.",
  },
  pt: {
   back: "Voltar", next: "Continuar", start: "Começar", done: "Concluído", later: "Mais tarde",
-  w_t: "Olhe. Fale. Feito.", w_s: "O Gaze Bridge deixa-o apontar para qualquer coisa no Mac com os olhos ou com a mão e depois falar sobre isso — com a IA que escolher.",
+  w_t: "Olhe. Fale. Feito.", w_s: "O Gaze Bridge deixa-o apontar para qualquer coisa no Mac com a mão ou com os olhos e depois falar sobre isso — com a IA que escolher.",
   w1t: "Os olhos apontam", w1s: "Um brilho suave segue o seu olhar e assenta no que está a ler.",
   w2t: "A voz explica", w2s: "Mantenha o ⌥ direito e diga o que quer. A sua IA recebe as palavras, uma captura e o que estava a ver.",
   w3t: "As mãos descansam", w3s: "Mantenha o ⌘ direito e diga o que fazer: “clica aqui”, “desce”, “arquiva aquele email”.",
@@ -232,15 +259,21 @@ const L = {
   open: "Abrir Definições", granted: "Permitido", allow: "Permitir", again: "Pedir de novo", turn_on: "Ligue o Gaze Bridge nas Definições do Sistema. Já está ligado? Clique em Pedir de novo.",
   reopen_s: "Só mais um passo: reabra o Gaze Bridge para as teclas funcionarem.", reopen: "Reabrir", login: "Abrir o Gaze Bridge quando inicio sessão",
   a_t: "Com quem quer falar?", a_s: "Encontradas neste Mac. Escolha uma — pode mudar quando quiser na barra de menus.",
-  a_none: "Ainda não há nenhuma app de IA. Instale uma, como o Claude, o ChatGPT ou o Cursor, e aparece aqui.", a_look: "Procurar outra vez",
   a_term: "no Terminal", a_n: "Recebe o que diz, uma captura de ecrã e os nomes dos botões e campos da janela a que se refere.",
   k_t: "Ensine-lhe os seus olhos", k_s: "Mantenha a cabeça quieta e siga 13 pontos em cada ecrã só com os olhos. Funciona melhor a partir daí, e avisa se se afastar muito.",
   k_1: "Cerca de meio minuto por ecrã", k_2: "Sente-se como habitualmente, cara bem iluminada", k_3: "Recalibre quando quiser na barra de menus",
   calibrate: "Calibrar agora",
-  x_t: "Controlo com a mão", x_s: "Ligue-o na barra de menus. Funciona com o controlo com os olhos ou sozinho.",
-  x1t: "Escreva no ar", x1s: "Mantenha ⇧ direito, junte polegar e indicador e escreva. Solte e fica escrito onde está o cursor.",
-  x2t: "Aponte como uma varinha", x2s: "Aponte para mover o ponteiro, faça pinça para clicar. Mantenha a pinça num campo de texto para falar, e polegar para cima para enviar.",
-  x3t: "Toque no iPhone", x3s: "Com o Espelhamento do iPhone aberto, a mão passa a ser um dedo no telemóvel: pinça para tocar, pinça e mover para deslizar.",
+  x_t: "Duas formas de controlar o Mac", x_s: "Use uma ou as duas. Cada uma tem um interruptor na barra de menus.",
+  x_h: "Controlo com a mão", x_hs: "O mais preciso", x_e: "Controlo com os olhos", x_es: "Sem mãos",
+  x_hl: [["☝️", "Aponte", "o ponteiro segue"], ["🤏", "Pinça", "clica · segure: arrastar, falar"], ["✌️", "Dois dedos", "↕ subir, descer · ↔ atrás, avançar"], ["🤙", "Sinal de chamada", "falar com a IA favorita"], ["👍", "Polegar para cima", "sim, seguinte, Enter"], ["✋", "Varrer para o lado", "mudar de secretária"], ["✋", "Mão parada", "pausa"]],
+  x_el: [["👀", "Olhe", "fica iluminado"], ["⌥", "Segure ⌥ direito", "falar com a IA favorita"], ["⌘", "Segure ⌘ direito", "“clica”, “desce”"], ["🙂", "Rode um pouco a cabeça", "para afinar"], ["🤙", "Sinal de chamada", "falar com a IA favorita"], ["👍", "Polegar para cima", "sim"], ["✋", "Mão parada", "pausa"]],
+  k_thumb: "ou mostre 👍",
+  h_t: "Pinça, segure e fale", h_s: "Aponte para um controlo, faça pinça e segure quieto. Diga o que quer e solte.", h_more: "Com a mão, também",
+  h_l: [["field", "Campo de texto", "“Até às oito”", "Até às oito"], ["list", "Lista ou menu", "“Portugal”", "2 · Portugal"], ["date", "Data ou hora", "“Próxima sexta”", "sex., 18 dez."],
+    ["slider", "Barra ou número", "“Setenta por cento”", "70%"], ["switch", "Interruptor", "“Ligado”", ""]],
+  h_m: [["🤏", "Pinça numa lista", "opções grandes"], ["👍", "Polegar num formulário", "campo seguinte"], ["👎", "Polegar para baixo", "anular, não"], ["🤏", "Pinça dupla", "duplo clique"]],
+  a_get: "Obter", a_free: "tem plano grátis", a_code: "para código", a_t0: "Escolha uma IA para falar", a_s0: "Ainda não há nenhuma neste Mac. Instale uma e aparece aqui sozinha.",
+  a_skip: "Ou continue sem nenhuma: apontar, clicar e escrever por voz funcionam na mesma.",
   f_t: "Está tudo pronto", f_s: "O Gaze Bridge vive na barra de menus. Clique no olho para o estado, as opções e este guia.",
  }
 };
@@ -273,6 +306,12 @@ const pages = [
      <div class="card">${img("cmd","icon")}<b>${t.w3t}</b><span>${t.w3s}</span></div>
    </div>
    <div class="privacy">${img("lock")}${t.privacy}</div>`,
+ () => { const way = (icon, name, sub, rows) => `<div><div class="wh">${img(icon)}<div><b>${name}</b><span>${sub}</span></div></div>` +
+     rows.map(([g, what, does]) => `<div class="wr"><i>${g}</i><b>${what}</b><span>${does}</span></div>`).join("") + `</div>`;
+   return `<h2>${t.x_t}</h2><p class="lead">${t.x_s}</p><div class="ways">${way("point", t.x_h, t.x_hs, t.x_hl)}${way("eye", t.x_e, t.x_es, t.x_el)}</div>`; },
+ () => `<h2>${t.h_t}</h2><p class="lead">${t.h_s}</p><div class="talk">` + t.h_l.map(([k, what, say, got]) =>
+     `<div class="wr"><b>${what}</b><em>${img("wave")}${say}</em><u class="c-${k}"><s></s>${got}</u></div>`).join("") + `</div>
+   <div class="talk"><h3>${t.h_more}</h3><div class="ways two">` + t.h_m.map(([g, what, does]) => `<div class="wr"><i>${g}</i><b>${what}</b><span>${does}</span></div>`).join("") + `</div></div>`,
  () => `${img("layers","icon")}<h2>${t.g_t}</h2><p class="lead">${t.g_s}</p>
    <div class="levels">
      <div class="lv"><div class="scr"><div class="win"><div class="el hl-el"></div></div></div><b>${t.g1t}</b><span>${t.g1s}</span></div>
@@ -290,22 +329,15 @@ const pages = [
    <div class="phr">${cmdRows.map(r => `<div class="ph"><code>${r[0]}</code><span>${r[1]}</span></div>`).join("")}</div>`,
  () => `<div class="pp" style="width:100%;display:flex;flex-direction:column;align-items:center"><h2>${t.pe_t}</h2><p class="lead">${t.pe_s}${B.launcher ? ` ${t.pe_l} <b>${B.launcher}</b>.` : ""}</p>
    <div class="perms" id="perms"></div><p class="note" id="reopen" hidden>${t.reopen_s} <button class="btn primary small" onclick="send({action:'reopen'})">${t.reopen}</button></p></div>`,
- () => `${img("chat","icon")}<h2>${t.a_t}</h2><p class="lead">${t.a_s}</p>
-   <div class="ais" id="ais"></div><p class="note">${t.a_n}</p>`,
+ () => `${img("chat","icon")}<h2 id="a_t">${t.a_t}</h2><p class="lead" id="a_s">${t.a_s}</p>
+   <div class="ais" id="ais"></div><p class="note" id="a_n">${t.a_n}</p>`,
  () => `${img("grid","hero")}<h2>${t.k_t}</h2><p class="lead">${t.k_s}</p>
    <div class="cards">
      <div class="card">${img("grid","icon")}<b>${t.k_1}</b></div>
      <div class="card">${img("person","icon")}<b>${t.k_2}</b></div>
      <div class="card">${img("eye","icon")}<b>${t.k_3}</b></div>
    </div>
-   <div style="margin-top:24px;display:flex;gap:10px"><button class="btn primary" onclick="send({action:'calibrate'})">${t.calibrate}</button></div>`,
- () => `${img("hand","icon")}<h2>${t.x_t}</h2><p class="lead">${t.x_s}</p>
-   <div class="keys"><div class="key wide press"><span class="g">⇧</span><span class="l">SHIFT · ${t.hold}</span></div></div>
-   <div class="cards">
-     <div class="card">${img("hand","icon")}<b>${t.x1t}</b><span>${t.x1s}</span></div>
-     <div class="card">${img("pinch","icon")}<b>${t.x2t}</b><span>${t.x2s}</span></div>
-     <div class="card">${img("phone","icon")}<b>${t.x3t}</b><span>${t.x3s}</span></div>
-   </div>`,
+   <div style="margin-top:24px;display:flex;gap:10px"><button class="btn primary" id="cal" onclick="send({action:'calibrate'})">${t.calibrate}</button></div><p class="note">${t.k_thumb}</p>`,
  () => `${img("check","hero")}<h1>${t.f_t}</h1><p class="lead">${t.f_s}</p>
    <div class="keys"><div class="key"><span class="g">⌥</span><span class="l">${B.lang === "pt" ? "IA" : "AI"}</span></div>
    <span class="plus">·</span><div class="key"><span class="g">⌘</span><span class="l">COMMAND</span></div></div>
@@ -344,10 +376,18 @@ function setPerms(p) {
   document.getElementById("reopen").hidden = !p.reopen;
 }
 setInterval(() => { if (cur >= 0 && els[cur].querySelector("#perms")) send({action: "perms"}); }, 2000);
+setInterval(() => { if (cur >= 0 && els[cur].querySelector("#ais") && !(B.ais || []).length) send({action: "ais"}); }, 3000);
+let aisShown = "";
 function setAIs(list, chosen) {
   B.ais = list; B.ai = chosen;
-  const box = document.getElementById("ais");
+  const box = document.getElementById("ais"), some = list.length > 0;
+  const now = JSON.stringify([list, chosen]);
+  if (now === aisShown) return;                      // looked for every 3 s: don't redraw under the pointer
+  aisShown = now;
   box.innerHTML = "";
+  document.getElementById("a_t").textContent = some ? t.a_t : t.a_t0;
+  document.getElementById("a_s").textContent = some ? t.a_s : t.a_s0;
+  document.getElementById("a_n").textContent = some ? t.a_n : t.a_skip;
   for (const a of list) {
     const b = document.createElement("button");
     b.className = "ai" + (a.id === chosen ? " on" : "");
@@ -358,14 +398,16 @@ function setAIs(list, chosen) {
     b.onclick = () => { send({action: "ai", id: a.id}); setAIs(list, a.id); };
     box.appendChild(b);
   }
-  if (!list.length)
-    box.innerHTML = `<p>${t.a_none}</p><div><button class="btn small" onclick="send({action:'ais'})">${t.a_look}</button></div>`;
+  if (!some)
+    box.innerHTML = [["claude", "Claude", t.a_free], ["chatgpt", "ChatGPT", t.a_free], ["gemini", "Gemini", t.a_free], ["cursor", "Cursor", t.a_code]].map(([k, name, why]) =>
+      `<div class="ai"><div class="t"><b>${name}</b><span>${why}</span></div><button class="btn small" onclick="send({action:'get_ai',id:'${k}'})">${t.a_get}</button></div>`).join("");
 }
 function go(i) {
   i = Math.max(0, Math.min(els.length - 1, i));
   els.forEach((e, k) => { e.classList.toggle("on", k === i); e.classList.toggle("off", k < i); });
   [...dots.children].forEach((d, k) => d.classList.toggle("on", k === i));
   cur = i;
+  send({action: "page", cal: !!els[i].querySelector("#cal")});
   document.getElementById("back").style.visibility = i === 0 ? "hidden" : "visible";
   document.getElementById("back").textContent = t.back;
   document.getElementById("next").textContent = i === 0 ? t.start : i === els.length - 1 ? t.done : t.next;
@@ -374,7 +416,7 @@ function go(i) {
 }
 document.getElementById("back").onclick = () => go(cur - 1);
 document.getElementById("next").onclick = () => cur === els.length - 1 ? send({action: "close"}) : go(cur + 1);
-document.addEventListener("keydown", e => { if (e.key === "ArrowRight" || (e.key === "Enter" && !document.activeElement.matches(".ai, .perm .btn, #reopen .btn"))) document.getElementById("next").click();
+document.addEventListener("keydown", e => { if (e.key === "ArrowRight" || (e.key === "Enter" && !document.activeElement.matches(".ai, .ai .btn, .perm .btn, #reopen .btn"))) document.getElementById("next").click();
   if (e.key === "ArrowLeft") go(cur - 1); if (e.key === "Escape") send({action: "close"}); });
 const login = document.getElementById("login");
 if (login) login.onclick = () => { send({action: "login"}); login.setAttribute("aria-pressed", login.classList.toggle("on")); };

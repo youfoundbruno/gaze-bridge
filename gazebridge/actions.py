@@ -755,10 +755,10 @@ class VoiceController:
         with self._state:
             self._pending = None
 
-    def waiting(self, seen=0.0) -> bool:
-        """Is your AI waiting for a yes, asked at least `seen` seconds ago?"""
+    def waiting(self) -> float | None:
+        """Since when your AI waits for a yes."""
         p = self._pending
-        return bool(p) and seen <= time.time() - (p[0] - CONFIRM_S) < CONFIRM_S
+        return p[0] - CONFIRM_S if p and time.time() < p[0] else None
 
     def confirm(self):
         """The user tapped the command key, or said yes. True if something was waiting for it."""

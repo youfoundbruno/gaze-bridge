@@ -649,3 +649,45 @@ def paste_items(items: list, only_in: str | None = None, pb=None, press=None) ->
 
 def capture_display(d: dict, path: str, mark=None, max_width=1600):
     return capture_region(d["x"], d["y"], d["w"], d["h"], path, mark=mark, max_width=max_width)
+
+
+def _skylight():
+    import ctypes
+    lib = ctypes.CDLL("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight")
+    lib.CGSCopyManagedDisplaySpaces.restype = ctypes.c_void_p
+    lib.CGSCopyManagedDisplaySpaces.argtypes = [ctypes.c_int]
+    return ctypes, lib
+
+
+def desktops() -> list:
+    """Which desktop (Space) each screen shows; empty if macOS doesn't say."""
+    try:
+        import objc
+        _, lib = _skylight()
+        ref = lib.CGSCopyManagedDisplaySpaces(lib.CGSMainConnectionID())
+        if not ref:
+            return []
+        spaces = objc.objc_object(c_void_p=ref)
+        return [int(d["Current Space"]["id64"]) for d in spaces if d.get("Current Space")]
+    except Exception:
+        return []
+
+
+def switch_desktop(right: bool):
+    """Presses the shortcut for the desktop to the right or left: Control-arrow, or the one
+    chosen in System Settings."""
+    code, flags = (124 if right else 123), Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskSecondaryFn
+    try:
+        ct, lib = _skylight()
+        c, k, m = ct.c_uint16(), ct.c_uint16(), ct.c_uint32()
+        if lib.CGSGetSymbolicHotKeyValue(81 if right else 79, ct.byref(c), ct.byref(k), ct.byref(m)) == 0 and m.value:
+            code, flags = k.value, m.value
+    except Exception:
+        pass
+    if code in (123, 124, 125, 126):               # as a real arrow key sends it
+        flags |= Quartz.kCGEventFlagMaskSecondaryFn | Quartz.kCGEventFlagMaskNumericPad
+    src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+    for down in (True, False):
+        e = Quartz.CGEventCreateKeyboardEvent(src, code, down)
+        Quartz.CGEventSetFlags(e, flags)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
