@@ -116,8 +116,8 @@ def focused(own_pid=None, pid=None) -> dict:
         win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         f = (_frame(el) if el is not None else None) or (_frame(win) if win is not None else None)
         return dict(kind="text", frame=f, name="", bundle_id=bundle, pid=pid, type=None, one_line=True) if f else {}
-    if el is None:
-        return {}
+    if el is None:       # an app that hides everything inside it (Spotify): only a wand click says where
+        return dict(kind="text", blind=True, frame=None, name="", bundle_id=bundle, pid=pid, type=None, one_line=True)
     if _text(_attr(el, "AXSubrole")) == "AXSecureTextField":
         return dict(kind="secret")
     if _role(el) not in TEXT_INPUT_ROLES:  # a page you write in (a mail, a document) is named by its outer part

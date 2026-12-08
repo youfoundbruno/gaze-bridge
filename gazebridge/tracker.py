@@ -223,6 +223,11 @@ class State:
     def wand_on(self) -> bool:
         return HANDS is not None and HANDS.wand.on
 
+    def wand_click(self, within=120.0):
+        """Where the wand last clicked, if it was recent."""
+        lc = HANDS.wand.last_click if HANDS is not None else None
+        return lc[1] if lc and time.time() - lc[0] <= within else None
+
     def wand_clicked_in(self, frame, within=120.0) -> bool:
         """Was the wand's last click inside this frame (the field it put you in)?"""
         lc = HANDS.wand.last_click if HANDS is not None else None
