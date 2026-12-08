@@ -389,7 +389,7 @@ PRESSED = (0, -25204)
 
 def press_at(x, y) -> str:
     """Press the element under the point with the accessibility 'press' action
-    (no mouse needed). Walks up to the nearest pressable ancestor."""
+    (no mouse needed). Walks up to the nearest pressable ancestor. Returns its name, if it has one."""
     from ApplicationServices import AXUIElementCopyActionNames, AXUIElementPerformAction
     el = find_element_at(x, y)
     for _ in range(6):
@@ -398,17 +398,18 @@ def press_at(x, y) -> str:
         err, actions = AXUIElementCopyActionNames(el, None)
         if err == 0 and actions and "AXPress" in actions:
             if AXUIElementPerformAction(el, "AXPress") in PRESSED:
-                return f"pressed {_text(_attr(el, 'AXRole'))} {_text(_attr(el, 'AXTitle')) or _text(_attr(el, 'AXDescription')) or ''}".strip()
+                return (_text(_attr(el, "AXTitle")) or _text(_attr(el, "AXDescription")) or "").strip()
         el = _attr(el, "AXParent")
     click(x, y)
-    return "clicked with the mouse"
+    return ""
 
 
-def raise_window_at(x, y) -> str:
+def raise_window_at(x, y) -> str | None:
+    """Bring the window under the point to the front. Returns its app's name, None if nothing is there."""
     from ApplicationServices import AXUIElementPerformAction
     el = find_element_at(x, y)
     if el is None:
-        return "nothing there"
+        return None
     win = _attr(el, "AXWindow")
     err, pid = AXUIElementGetPid(el, None)
     if win is not None:
@@ -416,7 +417,7 @@ def raise_window_at(x, y) -> str:
     app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     if app:
         app.activateWithOptions_(1 << 1)  # NSApplicationActivateIgnoringOtherApps
-    return f"focused {app.localizedName() if app else '?'} — {_text(_attr(win, 'AXTitle')) if win is not None else ''}"
+    return str(app.localizedName() or "") if app else ""
 
 
 _batch = (None, [])     # the last window_elements(): (number, [(element, name, frame, role)])

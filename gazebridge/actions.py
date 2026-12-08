@@ -728,7 +728,7 @@ class VoiceController:
         if action is None and not WRITE_FOR_ME.match(t) and len(t.split()) <= 4 and not text.rstrip().endswith("?"):
             # no AI: look for a keyword, in short phrases only. "Don't click" isn't a click
             action = None if NEGATED.search(t) else next((name for name, rx in COMMANDS if re.search(rx, t)), None)
-        result = None
+        result = None            # what the pill adds to "Done", if anything. None: it didn't work
         need = {"click": "element", "double": "element", "scroll_down": "window", "scroll_up": "window",
                 "focus": "window"}.get(action)
         rank = ["none", "screen", "window", "element"]
@@ -742,16 +742,16 @@ class VoiceController:
             body = parts[1].strip() if len(parts) > 1 else ""
             if not macos.paste_items([("text", body)], only_in=snap.get("front")):
                 return self._not_sent(body, "another app came to the front")
-            result = f"typed {body[:40]!r}"
+            result = body
         elif action == "send":
             if macos.frontmost_app() != snap.get("front"):      # Return could accept something else
                 sound("Basso")
                 return self.hud("changed")
             macos.key(macos.KEY_RETURN)
-            result = "pressed Return"
+            result = "↩︎"
         elif action == "double":
             macos.click(x, y, double=True)
-            result = "double-clicked"
+            result = ""
         elif action == "click":
             result = self.ax.call({"cmd": "press", "x": x, "y": y}).get("result")
         elif action in ("scroll_down", "scroll_up"):
@@ -761,29 +761,29 @@ class VoiceController:
             for _ in range(14):   # smooth: many small steps
                 macos.scroll(total / 14)
                 time.sleep(0.012)
-            result = "scrolled"
+            result = ""
         elif action == "focus":
             result = self.ax.call({"cmd": "raise", "x": x, "y": y}).get("result")
         elif action == "pin":
             self.make_pin(self.st)
-            result = "pinned"
+            result = ""
         elif action == "recenter":
             if getattr(self.st, "headptr", None) is not None:
                 self.st.headptr.recenter()
-                result = "pointer centred"
+                result = ""
             else:
                 self.st.ui_queue.put(("recenter", None))
-                result = "recentering"
+                result = ""
         elif action == "quick_cal":
             self.st.ui_queue.put(("calibrate", "quick"))
-            result = "quick calibration"
+            result = ""
         elif action == "recalibrate":
             self.st.ui_queue.put(("calibrate", "all"))
-            result = "recalibrating"
-        if result:
+            result = ""
+        if result is not None:
             self.st.ui_queue.put(("ripple", (x, y, "#30d158")))
             self.log(f"command {action}: done")
-            self.hud("done", text=result)
+            self.hud("done", text=result if len(result) < 50 else result[:47] + "…")
         else:
             sound("Basso")
             self.log("unknown command")

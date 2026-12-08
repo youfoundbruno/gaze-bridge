@@ -15,10 +15,10 @@ from pathlib import Path
 import objc
 import Quartz as Q
 from AppKit import (
-    NSApp, NSApplication, NSBackingStoreBuffered, NSBitmapImageRep, NSColor, NSFont,
+    NSApp, NSApplication, NSBackingStoreBuffered, NSBezierPath, NSBitmapImageRep, NSButton, NSColor, NSFont,
     NSImage, NSImageSymbolConfiguration, NSImageView, NSLocale, NSMakeRect, NSMenu, NSPasteboard, NSPasteboardNameDrag,
     NSMenuItem, NSPanel, NSProgressIndicator, NSScreen, NSStatusBar, NSTextField,
-    NSView, NSVisualEffectView, NSWindow, NSWorkspace, NSSwitch, NSAnimationContext, NSFontWeightSemibold,
+    NSView, NSVisualEffectView, NSWindow, NSWorkspace, NSAnimationContext, NSFontWeightSemibold,
     NSFontWeightRegular, NSFontWeightBold, NSFontWeightMedium,
 )
 from Foundation import NSDictionary, NSObject, NSData, NSURL
@@ -1597,8 +1597,25 @@ class MenuController(NSObject):
     def quit_(self, s): self.app.cmd("quit")
 
 
+class Toggle(NSButton):
+    """A switch that keeps its colour. macOS draws its own grey while the app isn't active,
+    and a menu bar app isn't when you open its menu."""
+
+    def drawRect_(self, _):
+        b = self.bounds()
+        w, h, on = b.size.width, b.size.height, self.state() == 1
+        alpha = 1.0 if self.isEnabled() else 0.4
+        (NSColor.controlAccentColor() if on else NSColor.tertiaryLabelColor()).colorWithAlphaComponent_(alpha if on else 0.2 * alpha).set()
+        NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(b, h / 2, h / 2).fill()
+        NSColor.whiteColor().colorWithAlphaComponent_(alpha).set()
+        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(w - h + 2 if on else 2, 2, h - 4, h - 4)).fill()
+
+    def accessibilityValue(self):
+        return self.state()
+
+
 class ModeRow(NSView):
-    """A menu row with a real switch. Using it keeps the menu open, so the mode's
+    """A menu row with a switch. Using it keeps the menu open, so the mode's
     options appear or disappear right under it."""
 
     def initWithTitle_icon_target_action_(self, title, icon, target, action):
@@ -1608,11 +1625,12 @@ class ModeRow(NSView):
         self.icon_name = icon
         lab = label(title, 13.5, NSFontWeightSemibold)
         lab.setFrame_(NSMakeRect(42, 8, 190, 18))
-        self.switch = NSSwitch.alloc().initWithFrame_(NSMakeRect(238, 6, 40, 22))
-        self.switch.setControlSize_(1)
-        self.switch.sizeToFit()
-        size = self.switch.frame().size
-        self.switch.setFrameOrigin_((290 - size.width - 12, (34 - size.height) / 2))
+        self.switch = Toggle.alloc().initWithFrame_(NSMakeRect(290 - 34 - 17, 8, 34, 20))
+        self.switch.setButtonType_(1)           # on and off
+        self.switch.setBordered_(False)
+        self.switch.setTitle_("")
+        self.switch.setAccessibilityRole_("AXCheckBox")
+        self.switch.setAccessibilitySubrole_("AXSwitch")
         self.switch.setAutoresizingMask_(1)
         self.switch.setTarget_(target)
         self.switch.setAction_(action)
