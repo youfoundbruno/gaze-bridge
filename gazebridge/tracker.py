@@ -130,6 +130,7 @@ class State:
         self.keys_on = lambda: False   # the keys you hold or tap work
         self.signs = True              # call sign and thumbs also with Hand Control off, while Eye Control is on
         self.lip_check = False         # with the call sign, only sound from when your lips move counts
+        self.moved_to = (0.0, None)    # when thumbs up or "next field" led to a field, and where it is
         self.undo = (0.0, None)        # when Gaze Bridge last changed a control, and in which app
         self.bounds: dict = {}         # display id -> (x, y, w, h) the saved dots belong to
         self.calibrating = False
@@ -222,6 +223,23 @@ class State:
 
     def wand_on(self) -> bool:
         return HANDS is not None and HANDS.wand.on
+
+    def wand_click(self, within=120.0):
+        """Where the wand last clicked, if it was recent."""
+        lc = HANDS.wand.last_click if HANDS is not None else None
+        return lc[1] if lc and time.time() - lc[0] <= within else None
+
+    def wand_clicked_in(self, frame, within=120.0) -> bool:
+        """Was the wand's last click inside this frame (the field it put you in)? Or did thumbs up
+        lead from there to this one?"""
+        lc = HANDS.wand.last_click if HANDS is not None else None
+        t, to = self.moved_to
+        if frame and to and time.time() - t <= within and (not lc or t > lc[0]):
+            return all(abs(a - b) < 12 for a, b in zip(to, frame))
+        if not lc or not frame or time.time() - lc[0] > within:
+            return False
+        (x, y), (fx, fy, fw, fh) = lc[1], frame[:4]
+        return fx - 6 <= x <= fx + fw + 6 and fy - 6 <= y <= fy + fh + 6
 
     def facing(self):
         """The display your face points at, also with Eye Control off. None when the camera
@@ -933,6 +951,8 @@ def find_control(st: State, p):
         c = AX.call({"cmd": "control", "x": p[0], "y": p[1]}, 0.9)
     if not c.get("kind"):
         return
+    if c.get("blind"):
+        log("wand: pinch on a hidden search box, hold to talk to it")
     st.control = (p, c)
     w = HANDS.wand
     if VOICE is not None and w.pending is not None and w.pending[1] == p:
@@ -1115,13 +1135,15 @@ def undo(st: State):
 def press_return(st: State):
     """Thumbs up: on to the next field of a form; Return on its last one, and anywhere else."""
     if VOICE is not None and not VOICE.ready_for_return():
-        return
+        return log("thumbs up: no Return, the words didn't get into the field")
     if st.paused or st.stopped or st.choice is not None:
-        return
+        return log("thumbs up: no Return (paused, off, or a list is open)")
     front = macos.frontmost_app()
+    log("thumbs up in", front)
     if front not in st.composer_bundles and front not in ai.TERMINALS:
         r = AX.call({"cmd": "next_field"}, 3.0)
         if r.get("moved"):
+            st.moved_to = (time.time(), r["moved"])
             st.ui_queue.put(("field", dict(kind="next", frame=r["moved"])))
             hud(st, "next_field", text=r.get("name") or "")
             return st.ui_queue.put(("field", None))
@@ -1132,6 +1154,7 @@ def press_return(st: State):
         if r.get("error") or macos.frontmost_app() != front:      # no telling where Return would go
             return hud(st, "changed")
     macos.key(macos.KEY_RETURN)
+    log("thumbs up: Return pressed")
     hud(st, "done", text="↩︎")
 
 

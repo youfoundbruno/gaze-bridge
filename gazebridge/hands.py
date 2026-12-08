@@ -580,7 +580,7 @@ class Hands:
 
         flat = all(ext) and self._flat(h, ar)
         still, swept = self._motion((1 - h[9].x) * ar, h[9].y, size, ext, flat, now)
-        thumb = thumb and (still or self._thumb_since is not None or self._down_since is not None)      # not a mug on its way
+        thumb = thumb and (still or now - self._thumb_t < 0.3)      # not a mug on its way
         stop = palm and flat and still and h[12].y < h[0].y - size
 
         if self.palm_only:
@@ -607,9 +607,7 @@ class Hands:
 
         if not self.gestures:                      # only the signs
             if thumb:
-                self._thumb(thumbs_up, now, ev)
-            else:
-                self._thumb_since = self._down_since = None
+                self._thumb(thumbs_up, now, ev)  # a missed frame is forgiven there, as above
             self._palm(stop and off_face, now, ev)
             return ev
 
@@ -644,7 +642,10 @@ class Hands:
                 self._thumb(thumbs_up, now, ev)   # Return or undo; the pointer waits
                 return ev
             else:
-                self._thumb_since = self._down_since = None
+                # a frame or two without the thumb (blur, a turn of the hand) doesn't start the count
+                # over: _thumb() forgets it after 0.3 s without one
+                if self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending:
+                    self._thumb_since = self._down_since = None
                 if self.wand.pending and ((pinch > 0.45 and (thumbs_up or thumbs_down)) or (fist and now - self._fist_since > 0.1)):
                     self.wand.pending, self._wand_pinch, self._near_void = None, False, True
                     ev.append(("unpress", None))      # the hand was closing, on its way to another sign
@@ -674,7 +675,7 @@ class Hands:
             return ev
         self._palm(stop and off_face, now, ev)
         # ---- pinch tap: click what the eyes selected. Not while eating, or picking something up
-        if pinch < 0.25 and self._pinch_t is None:
+        if pinch < 0.25 and self._pinch_t is None and not fist:
             self._pinch_t, self._pinch_xy, self._pinch_open = now, (u, v, wx, wy), off_face and any(ext[1:])
         elif pinch > 0.42 and self._pinch_t is not None:
             dt = now - self._pinch_t
@@ -688,7 +689,7 @@ class Hands:
         # ---- thumbs up held = Return, thumbs down = undo
         if thumb and self._pinch_t is None:
             self._thumb(thumbs_up, now, ev)
-        else:
+        elif self._pinch_t is not None:
             self._thumb_since = self._down_since = None
         # ---- two fingers up and move = scroll; flicked sideways = back / forward
         aside = vee and pinch > 0.45 and self._flicked(wx, wy, now, ev)

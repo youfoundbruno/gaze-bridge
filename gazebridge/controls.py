@@ -105,6 +105,35 @@ def _before(el) -> str:
         return ""
 
 
+# apps that show no accessibility at all inside their window, text fields included (checked:
+# Spotify refuses AXManualAccessibility). Only these get the "type where the wand clicked" fallback.
+HIDDEN_FIELD_APPS = {"com.spotify.client"}
+
+
+def hidden_field_at(x, y, log=None) -> dict:
+    """In an app that hides its fields (Spotify), the search box: the top-middle strip of its
+    window. A pinch held there talks to it instead of dragging; anywhere else is untouched."""
+    el = macos.find_element_at(x, y)
+    if el is None:
+        return {}
+    err, pid = macos.AXUIElementGetPid(el, None)
+    app = macos.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid) if err == 0 else None
+    bundle = str(app.bundleIdentifier()) if app and app.bundleIdentifier() else None
+    if bundle not in HIDDEN_FIELD_APPS or macos.secure_input():      # never into a password
+        return {}
+    win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+    w = _frame(win) if win is not None else None
+    if not w:
+        return {}
+    rx, ry = (x - w[0]) / max(w[2], 1), y - w[1]
+    if log:
+        log(f"hidden field check: {rx:.2f} across, {ry:.0f} pt down the window")
+    if not (0.2 <= rx <= 0.8 and 0 <= ry <= 80):
+        return {}
+    return dict(kind="text", blind=True, frame=[x - 110, y - 16, 220, 32], window=w, name="",
+                bundle_id=bundle, pid=pid, type=None, one_line=True)
+
+
 def focused(own_pid=None, pid=None) -> dict:
     """The text field that has the keyboard, like at(); {kind: "secret"} for a password, {} when
     you're not in one (or it can only be read), {own: True} in our own window."""
@@ -129,6 +158,10 @@ def focused(own_pid=None, pid=None) -> dict:
         win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         f = (_frame(el) if el is not None else None) or (_frame(win) if win is not None else None)
         return dict(kind="text", frame=f, name="", bundle_id=bundle, pid=pid, type=None, one_line=True) if f else {}
+    if el is None and bundle in HIDDEN_FIELD_APPS:    # it hides its insides: only a wand click says where
+        win = _attr(macos.AXUIElementCreateApplication(pid), "AXFocusedWindow")
+        return dict(kind="text", blind=True, frame=None, window=_frame(win) if win is not None else None,
+                    name="", bundle_id=bundle, pid=pid, type=None, one_line=True)
     if el is None:
         return {}
     if _text(_attr(el, "AXSubrole")) == "AXSecureTextField":

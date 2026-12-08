@@ -131,7 +131,7 @@ Hold it, speak, let go. Pressing any other key meanwhile cancels, so shortcuts l
 
 | where you are | what happens |
 |---|---|
-| **In a text field** | It writes what you say. Say "send" to press Return, or start with "ask Claude" (or your AI's name) to ask instead. Password fields are left alone. |
+| **In a text field** | It writes what you say. Say "send" to press Return, or start with "ask Claude" (or your AI's name) to ask instead. Password fields are left alone. While you point with the wand, that's the field you pinched, or the one 👍 led to from there. |
 | **Anywhere else** | Your AI gets your question, with a screenshot of what you mean. |
 | **Anywhere else, and it's something to do** ("open the second link") | Your AI works out what to click or write, and a pill asks you first. Tap right ⌘, say "yes" or show 👍 to go ahead; ignore it and nothing happens. Needs Claude Code or Codex installed and signed in; other AIs get it as a message. |
 

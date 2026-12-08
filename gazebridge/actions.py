@@ -179,9 +179,10 @@ class VoiceController:
                 level = "window"
             self.st.ui_queue.put(("lock", True))      # freeze the selection while you speak
             whole = self.st.facing() if mode == "command" and not (self.st.eyes_on or self.st.wand_on()) else None
-            # in a text field, what you say is written there; not while you point or a list is up
-            into = mode == "mouse" or (mode == "command" and self.st.choice is None and not self.st.wand_on())
-            self.snapshot = {"into": into, "facing": whole, "x": gx, "y": gy, "level": level, "selection": sel,
+            # in a text field, what you say is written there; not while a list is up. While you
+            # point with the wand, only in the field the wand clicked you into (else it's a command)
+            into = mode == "mouse" or (mode == "command" and self.st.choice is None)
+            self.snapshot = {"into": into, "wand": self.st.wand_on(), "facing": whole, "x": gx, "y": gy, "level": level, "selection": sel,
                              "radius": self.st.conf.radius, "pointer": self.st.pointer_mode(), "display": face, "front": macos.frontmost_app(),
                              "ready": threading.Event(), "known": threading.Event()}
             threading.Thread(target=self._capture, args=(self.snapshot, mode), daemon=True).start()
@@ -336,8 +337,18 @@ class VoiceController:
                 if c.get("own"):                                    # the welcome guide: we can't ask our own window
                     f = self.st.try_field
                     c = dict(kind="text", frame=f, practice=True) if f else {}
+                if c.get("blind"):          # the app won't say what has the keyboard: trust a wand click into it
+                    p = self.st.wand_click() if snap.get("wand") else None
+                    inside = p and (not c.get("window") or self.st.wand_clicked_in(c["window"]))
+                    c = dict(c, frame=[p[0] - 70, p[1] - 16, 140, 32]) if inside else {}
                 if not snap["into"] and c.get("kind") != "secret":  # you point at something: that's meant
                     c = {}
+                elif snap.get("wand") and c.get("kind") == "text" and not self.st.wand_clicked_in(c.get("frame")):
+                    c = {}                                          # pointing elsewhere: a command
+                if snap.get("wand"):
+                    self.log("voice key with the wand:", "into the clicked spot (the app hides its fields)" if c.get("blind")
+                             else "into the clicked field" if c.get("kind") == "text"
+                             else "no text field there" if not c else c.get("kind", "?"))
                 snap["field"] = c
                 snap["known"].set()
                 self._started.wait(10)
@@ -594,6 +605,7 @@ class VoiceController:
         if what == "next_field":
             r = self.ax.call({"cmd": "next_field", "send": False}, 3.0)
             if r.get("moved"):
+                self.st.moved_to = (time.time(), r["moved"])
                 self.st.ui_queue.put(("field", dict(kind="next", frame=r["moved"])))
                 self.hud("next_field", text=r.get("name") or "")
             else:
@@ -601,8 +613,8 @@ class VoiceController:
             return True
         if what in ("line", "paragraph"):
             ok = macos.paste_items([("text", "\n" if what == "line" else "\n\n")], only_in=now.get("bundle_id"))
-        elif what == "clear" and not now.get("one_line"):
-            ok = False                       # never a whole document
+        elif what == "clear" and (not now.get("one_line") or now.get("blind")):
+            ok = False                       # never a whole document, nor Spotify's playlist
         elif what == "scratch":
             ok = bool(self.ax.call({"cmd": "undo", "ours": False}, 8.0).get("done"))
         else:
@@ -631,8 +643,10 @@ class VoiceController:
             text = " " + text                # not stuck to the last word
         self._typed_in = None
         if not app or not macos.wait_front(app, 1.0) or not macos.paste_items([("text", text)], only_in=app):
+            self.log("not typed: the field's app isn't in front", app)
             return self._not_sent(text, "the text field's app isn't in front")
         self._typed_in = app
+        self.log("typed into", app)          # never the words
         self.st.undo = (0.0, None)           # the app's own undo takes the words out
         self.hud("typed", text=text)
 
