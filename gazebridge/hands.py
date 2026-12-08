@@ -472,9 +472,7 @@ class Hands:
 
         if not self.gestures:                      # only the signs
             if thumb:
-                self._thumb(thumbs_up, now, ev)
-            else:
-                self._thumb_since = self._down_since = None
+                self._thumb(thumbs_up, now, ev)  # a missed frame is forgiven there, as above
             self._palm(stop and off_face, now, ev)
             return ev
 
@@ -501,8 +499,10 @@ class Hands:
             elif thumb and not (self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending):
                 self._thumb(thumbs_up, now, ev)   # Return or undo; the pointer waits
                 return ev
-            else:
+            elif self._wand_pinch or self.wand.down or self.wand.talking or self.wand.pending:
                 self._thumb_since = self._down_since = None
+            # a frame or two without the thumb (blur, a turn of the hand) doesn't start the count
+            # over: _thumb() forgets it after 0.3 s without one
                 if not self._wand_pinch and pinch < 0.3:
                     self._wand_pinch = True
                 elif self._wand_pinch and pinch > 0.45:
