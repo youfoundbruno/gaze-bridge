@@ -1,14 +1,16 @@
-"""Render the two illustrated demos in the README (docs/demo-gaze.gif, docs/demo-wand.gif).
+"""Render the illustrated demos in the README (docs/demo-gaze, -wand, -voice and -form.gif).
 
 They are drawn, not screen-recorded, in Gaze Bridge's own visual language: the blue gaze
 glow, element highlight, glass pills, the hand guide, the wand pointer and its hold ring.
 For a real recording, turn on "Demo Mode (Show in Recordings)" in the menu bar app.
 
-    .venv/bin/python docs/make_demo.py
+    .venv/bin/python docs/make_demo.py            # all of them
+    .venv/bin/python docs/make_demo.py form       # just one
 """
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -20,6 +22,7 @@ FPS = 15
 BLUE = (10, 132, 255)
 PURPLE = (191, 90, 242)
 GREEN = (48, 209, 88)
+RED = (255, 55, 95)
 
 
 def font(size, bold=False):
@@ -126,6 +129,9 @@ def glass_pill(base, cx, y, title, sub=None, tint=BLUE, icon="wave", t=0.0, alph
             d.rounded_rectangle(S(ix - 8 + i * 4, iy - a, ix - 6 + i * 4, iy + a), SS, fill=(255, 255, 255, int(255 * alpha)))
     elif icon == "check":
         d.line(S(ix - 6, iy, ix - 2, iy + 5, ix + 7, iy - 5), fill=(255, 255, 255, int(255 * alpha)), width=3 * SS, joint="curve")
+    elif icon == "next":
+        d.line(S(ix - 5, iy - 7, ix - 5, iy + 2, ix + 6, iy + 2), fill=(255, 255, 255, int(255 * alpha)), width=int(2.5 * SS), joint="curve")
+        d.line(S(ix + 2, iy - 3, ix + 7, iy + 2, ix + 2, iy + 7), fill=(255, 255, 255, int(255 * alpha)), width=int(2.5 * SS), joint="curve")
     elif icon == "hand":
         d.text(S(ix - 7, iy - 9), "☝", font=F["h"], fill=(255, 255, 255, int(255 * alpha)))
     d.text(S(box[0] + 50, y + (8 if sub else 10)), title, font=F["h"], fill=(20, 20, 25, int(255 * alpha)))
@@ -223,7 +229,7 @@ def notes_window(img, rows_hl=None):
     x = win[0] + 236
     d.text(S(x, win[1] + 50), "Gaze Bridge ideas", font=F["big"], fill=(20, 20, 26))
     lines = ["• Look at a button, say “click this”", "• Hold ⌘ and ask Claude about what you see",
-             "• Point with a finger to drive the pointer", "• Glance at your phone to copy what you read"]
+             "• Point with a finger to drive the pointer", "• Pinch a field and say what goes in"]
     for i, t in enumerate(lines):
         d.text(S(x, win[1] + 92 + i * 26), t, font=F["t"], fill=(55, 55, 62))
     # toolbar buttons
@@ -261,17 +267,17 @@ def demo_gaze():
         gaze_glow(img, x, y, strength=0.9)
         # push to talk
         if 4.3 <= t < 6.6:
-            glass_pill(img, W / 2, 38, "Listening", "Release ⌘ when you're done" if t < 4.9 else "“pin this note”",
+            glass_pill(img, W / 2, 38, "Listening", "Release ⌘ when you're done" if t < 4.9 else "“click this”",
                        BLUE, "wave", t, alpha=min(1, (t - 4.3) * 5))
         if 6.6 <= t:
             ripple(img, *pc, (t - 6.6) / 0.6, GREEN)
-            glass_pill(img, W / 2, 38, "Done", "Pressed “Pin” in Notes", GREEN, "check", alpha=min(1, (t - 6.6) * 5) * min(1, (9.4 - t) * 3))
+            glass_pill(img, W / 2, 38, "Done", "pressed “Pin”", GREEN, "check", alpha=min(1, (t - 6.6) * 5) * min(1, (9.4 - t) * 3))
         if t < 3.4:
             caption(img, "Your eyes move a soft glow,", "it gets more precise as you settle: screen → window → element")
         elif t < 6.6:
-            caption(img, "Hold ⌘ and talk", "Claude sees what you're looking at — or give a command")
+            caption(img, "Hold ⌘ and talk", "give a command, or ask your AI about what you see")
         else:
-            caption(img, "“pin this note” → done", "the element under your gaze is pressed for you")
+            caption(img, "“click this” → done", "the element under your gaze is pressed for you")
         lab = Image.new("RGBA", img.size, (0, 0, 0, 0))
         dl = ImageDraw.Draw(lab)
         dl.rounded_rectangle(S(W - 168, 34, W - 18, 58), 12 * SS, fill=(20, 20, 26, 170))
@@ -349,8 +355,8 @@ def symbol(name, px, rgb):
 
 
 def hand(img, x, y, pose):
-    """Your hand on the desk: pointing (wand) or pinching."""
-    name = {"pinch": "hand.pinch.fill", "point": "hand.point.up.left.fill"}.get(pose, "hand.raised.fill")
+    """Your hand: pointing (wand), pinching or thumbs up."""
+    name = {"pinch": "hand.pinch.fill", "thumb": "hand.thumbsup.fill", "point": "hand.point.up.left.fill"}.get(pose, "hand.raised.fill")
     g = symbol(name, 64 * SS, (240, 196, 160))
     halo = symbol(name, 64 * SS, (120, 80, 60))
     gx, gy = int(x * SS - g.width / 2), int(y * SS - g.height / 2)
@@ -440,6 +446,188 @@ def demo_wand():
     save(frames, "demo-wand.gif")
 
 
+# ------------------------------------------------------------------ demo 3: fill in a form
+FORM = (60, 48, 540, 440)
+FIELDS = [("Name", "“Ana Silva”", "Ana Silva", "Release the pinch to write it here"),
+          ("Email", "“ana at example dot com”", "ana@example.com", "Release the pinch to write it here"),
+          ("Day", "“next Friday”", "Fri 18 Dec 2026", "Say a day, like “next Friday”")]
+
+
+def field_box(i):
+    y = FORM[1] + 92 + i * 76
+    return FORM[0] + 32, y, FORM[2] - 32, y + 38
+
+
+def form_window(img, values, sent):
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle(S(*FORM), 12 * SS, fill=(248, 248, 250, 255))
+    for i, c in enumerate(((255, 95, 87), (254, 188, 46), (40, 200, 64))):
+        d.ellipse(S(FORM[0] + 16 + i * 20, FORM[1] + 14, FORM[0] + 28 + i * 20, FORM[1] + 26), fill=c)
+    d.text(S(FORM[0] + 32, FORM[1] + 38), "Book a table", font=F["big"], fill=(20, 20, 26))
+    for i, (name, *_) in enumerate(FIELDS):
+        x0, y0, x1, y1 = field_box(i)
+        d.text(S(x0, y0 - 19), name, font=F["sb"], fill=(110, 110, 120))
+        d.rounded_rectangle(S(x0, y0, x1, y1), 8 * SS, fill="white", outline=(208, 208, 216), width=SS)
+        d.text(S(x0 + 12, y0 + 9), values[i], font=F["h"], fill=(20, 20, 26))
+    x0, y0 = FORM[0] + 32, FORM[3] - 72
+    d.rounded_rectangle(S(x0, y0, x0 + 92, y0 + 34), 17 * SS, fill=GREEN if sent else BLUE)
+    d.text(S(x0 + 46, y0 + 17), "Sent" if sent else "Send", font=F["h"], fill="white", anchor="mm")
+
+
+def speech(img, cx, y, text, alpha, tail=True):
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    w = d.textlength(text, font=F["big"]) / SS + 36
+    a = int(255 * alpha)
+    d.rounded_rectangle(S(cx - w / 2, y, cx + w / 2, y + 44), 22 * SS, fill=(20, 20, 26, a))
+    if tail:
+        d.polygon(S(cx - 8, y + 43, cx + 8, y + 43, cx, y + 54), fill=(20, 20, 26, a))
+    d.text(S(cx, y + 22), text, font=F["big"], fill=(255, 255, 255, a), anchor="mm")
+    img.alpha_composite(layer)
+
+
+def demo_form():
+    base = wallpaper().convert("RGBA")
+    menubar(ImageDraw.Draw(base), title="Safari")
+    shadow_box(base, FORM, 12, blur=26, alpha=120, dy=14)
+    HOLD, TALK, WRITE, THUMB, NEXT = 0.8, 1.8, 3.4, 4.1, 5.2       # seconds into each field
+    side, frames = 706, []
+    for f in range(int((3 * NEXT + 1.6) * FPS)):
+        t = f / FPS
+        n = min(2, int(t / NEXT))
+        k = t - n * NEXT
+        (x0, y0, x1, y1), (name, said, value, hint) = field_box(n), FIELDS[n]
+        img = base.copy()
+        values = [v[2] if i < n else "" for i, v in enumerate(FIELDS)]
+        if k >= WRITE:
+            values[n] = value
+        thumb = k >= THUMB
+        sent = thumb and n == 2
+        form_window(img, values, sent and k > THUMB + 0.3)
+        px, py = x1 - 60, (y0 + y1) / 2
+        if not thumb:
+            a = field_box(n - 1) if n else (0, 330, x1, 350)
+            go = ease(k / 0.6)
+            ptr = lerp(a[2] - 60, px, go), lerp((a[1] + a[3]) / 2, py, go)
+        if TALK <= k < WRITE:
+            highlight(img, (x0, y0, x1, y1), RED, alpha=min(1, (k - TALK) * 5), radius=10)
+            glass_pill(img, side, y0 - 6, "Listening", hint, RED, "wave", t, alpha=min(1, (k - TALK) * 5))
+            speech(img, side, 290, said, min(1, max(0, (k - TALK - 0.3) * 5)))
+        elif WRITE <= k < THUMB:
+            highlight(img, (x0, y0, x1, y1), GREEN, alpha=1 - (k - WRITE) / (THUMB - WRITE), radius=10)
+        elif thumb:
+            a = min(1, (k - THUMB - 0.2) * 5) if k > THUMB + 0.2 else 0
+            if sent:
+                glass_pill(img, side, field_box(2)[1] - 6, "Done", "Send", GREEN, "check", alpha=a)
+            else:
+                b = field_box(n + 1)
+                highlight(img, b, GREEN, alpha=a, radius=10)
+                glass_pill(img, side, b[1] - 6, "Next field", FIELDS[n + 1][0], GREEN, "next", alpha=a)
+        if not thumb:
+            if HOLD <= k < TALK:
+                hold_ring(img, *ptr, (k - HOLD) / (TALK - HOLD))
+            pointer(img, *ptr, pressed=HOLD <= k < WRITE)
+        hand(img, side, 396, "thumb" if thumb else "pinch" if HOLD <= k < WRITE else "point")
+        if sent:
+            caption(img, "Thumbs up on the last field", "sends the form")
+        elif thumb:
+            caption(img, "Thumbs up", "goes to the next field")
+        elif k >= WRITE:
+            caption(img, "Let go", "and it's filled in")
+        elif k >= TALK:
+            caption(img, "Say it", "while you keep the pinch")
+        else:
+            caption(img, "Pinch a field and hold still", "for a second")
+        frames.append(finish(img))
+    save(frames, "demo-form.gif")
+
+
+# ------------------------------------------------------------------ demo 4: voice only, no camera
+CHAT, CHART = (40, 96, 425, 336), (455, 96, 840, 336)
+
+
+def voice_windows(img, text, caret):
+    d = ImageDraw.Draw(img)
+    for win, title in ((CHAT, "Mail"), (CHART, "Sales")):
+        d.rounded_rectangle(S(*win), 12 * SS, fill=(248, 248, 250, 255))
+        for i, c in enumerate(((255, 95, 87), (254, 188, 46), (40, 200, 64))):
+            d.ellipse(S(win[0] + 14 + i * 18, win[1] + 13, win[0] + 25 + i * 18, win[1] + 24), fill=c)
+        d.text(S(win[0] + 80, win[1] + 10), title, font=F["tb"], fill=(30, 30, 36))
+    x, y = CHAT[0] + 20, CHAT[1] + 56
+    d.rounded_rectangle(S(x, y, x + 170, y + 38), 19 * SS, fill=(228, 228, 234))
+    d.text(S(x + 16, y + 10), "Dinner tonight?", font=F["h"], fill=(20, 20, 26))
+    box = (x, CHAT[3] - 58, CHAT[2] - 20, CHAT[3] - 20)
+    d.rounded_rectangle(S(*box), 19 * SS, fill="white", outline=BLUE if caret is not None else (208, 208, 216), width=2 * SS if caret is not None else SS)
+    d.text(S(box[0] + 16, box[1] + 10), text, font=F["h"], fill=(20, 20, 26))
+    if caret:
+        cx = box[0] + 18 + d.textlength(text, font=F["h"]) / SS
+        d.rectangle(S(cx, box[1] + 10, cx + 1.5, box[3] - 10), fill=BLUE)
+    for i, h in enumerate((70, 96, 118, 128, 46, 136)):
+        bx = CHART[0] + 34 + i * 55
+        d.rounded_rectangle(S(bx, 302 - h, bx + 36, 302), 5 * SS, fill=(255, 159, 10) if i == 4 else BLUE)
+        d.text(S(bx + 18, 316), ("Jan", "Feb", "Mar", "Apr", "May", "Jun")[i], font=F["s"], fill=(110, 110, 120), anchor="mm")
+
+
+def command_key(img, x, y, down):
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    dy = 5 if down else 0
+    d.rounded_rectangle(S(x, y + 6, x + 132, y + 78), 13 * SS, fill=(120, 124, 138, 255))
+    d.rounded_rectangle(S(x, y + dy, x + 132, y + 70 + dy), 13 * SS, fill=BLUE + (255,) if down else (250, 250, 252, 255))
+    ink = (255, 255, 255, 255) if down else (30, 30, 36, 255)
+    d.text(S(x + 16, y + 10 + dy), "⌘", font=F["big"], fill=ink)
+    d.text(S(x + 16, y + 44 + dy), "right command", font=F["s"], fill=ink)
+    img.alpha_composite(layer)
+
+
+def arrow(img, x, y):
+    d = ImageDraw.Draw(img)
+    pts = [(0, 0), (0, 22), (5, 17.5), (8.5, 25.5), (12.5, 23.8), (9, 16), (16, 16)]
+    flat = S(*[c for px, py in pts for c in (x + px, y + py)])
+    d.polygon(flat, fill="black")
+    d.line(flat + flat[:4], fill="white", width=int(1.5 * SS), joint="curve")
+
+
+def demo_voice():
+    base = wallpaper().convert("RGBA")
+    menubar(ImageDraw.Draw(base), title="Mail")
+    for win in (CHAT, CHART):
+        shadow_box(base, win, 12, blur=22, alpha=110, dy=12)
+    frames = []
+    parts = [(0.9, 2.8, "“See you at eight”", "Release ⌘ to write it here"),
+             (6.0, 8.2, "“Why the dip in May?”", "Release ⌘ to send this window to Claude")]
+    for f in range(int(10.4 * FPS)):
+        t = f / FPS
+        img = base.copy()
+        clicked = t >= 5.2
+        blink = None if clicked else (t % 1.0 < 0.6 or 2.8 <= t < 3.6)
+        voice_windows(img, "See you at eight" if t >= 3.1 else "", blink)
+        x, y = path_at([(0, 330, 250), (4.3, 330, 250), (5.0, 600, 176), (11, 600, 176)], t)
+        if clicked:
+            ripple(img, 600, 176, (t - 5.2) / 0.5, BLUE)
+        arrow(img, x, y)
+        now = next((p for p in parts if p[0] <= t < p[1]), None)
+        command_key(img, 60, 366, bool(now))
+        if now:
+            glass_pill(img, W / 2, 36, "Listening", now[3], RED, "wave", t, alpha=min(1, (t - now[0]) * 5))
+            speech(img, 360, 380, now[2], min(1, max(0, (t - now[0] - 0.3) * 5)), tail=False)
+        elif 3.1 <= t < 4.6:
+            glass_pill(img, W / 2, 36, "Typed", "“See you at eight”", GREEN, "check", alpha=min(1, (t - 3.1) * 5))
+        elif t >= 8.5:
+            glass_pill(img, W / 2, 36, "Sent to Claude", "“Why the dip in May?”", GREEN, "check", alpha=min(1, (t - 8.5) * 5))
+        if t < 2.8:
+            caption(img, "In a text field, hold right ⌘ and talk", "no camera needed")
+        elif t < 4.3:
+            caption(img, "Let go", "and it's written there")
+        elif t < 8.2:
+            caption(img, "Anywhere else, hold right ⌘ and ask", "about the window under the pointer")
+        else:
+            caption(img, "Let go", "and your AI gets your words and a picture of the window")
+        frames.append(finish(img))
+    save(frames, "demo-voice.gif")
+
+
 if __name__ == "__main__":
-    demo_gaze()
-    demo_wand()
+    for name, draw in dict(gaze=demo_gaze, wand=demo_wand, voice=demo_voice, form=demo_form).items():
+        if not sys.argv[1:] or name in sys.argv[1:]:
+            draw()
